@@ -3,7 +3,7 @@ export const escape = value => String(value ?? '').replace(/[&<>"']/g, character
 export const headers = {
   'Content-Type':'text/html;charset=utf-8','Cache-Control':'private, no-store',
   'Referrer-Policy':'no-referrer','X-Content-Type-Options':'nosniff',
-  'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+  'Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 };
 const style = `
   :root{font:16px system-ui,sans-serif;color:#20213a;background:#f6f7fb}body{margin:0;padding:36px 16px}
@@ -23,8 +23,8 @@ export const loginScript = `
   const invite = new URLSearchParams(location.hash.slice(1)).get('join') || '';
   if (invite) history.replaceState(null,'',location.pathname);
   const button = form.querySelector('button');
+  button.disabled = !invite;
   if (!invite) {
-    button.disabled = true;
     document.querySelector('#login-status').textContent = '请用管理员发给你的个人邀请链接打开。';
   }
   form.addEventListener('submit', async event => {
@@ -47,8 +47,8 @@ export const loginScript = `
 
 export function loginPage() {
   return page('加入工作区', `<h1>TAA 团队工作区</h1><p>使用专属邀请链接打开后，填写名单上的姓名。</p>
-    <form><label>姓名<input name="name" autocomplete="name" required maxlength="80"></label>
-    <button type="submit">进入工作区</button></form>
+    <form method="post" action="/auth/login"><label>姓名<input name="name" autocomplete="name" required maxlength="80"></label>
+    <button type="submit" disabled>进入工作区</button></form>
     <p id="login-status" class="error" role="status"></p>`, '<script src="/auth/login.js" defer></script>');
 }
 

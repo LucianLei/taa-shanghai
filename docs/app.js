@@ -8,7 +8,7 @@ const page = document.querySelector('#page');
 const dialog = document.querySelector('#dialog');
 const status = document.querySelector('#notice');
 const storageKey = 'taa-shanghai-workspace-v1';
-const sharedWorkspaceUrl = 'https://taa-shanghai-team.lucianlei.chatgpt.site/';
+const sharedWorkspaceUrl = 'https://taa.lucianlei.uk/';
 const cloudEnabled = document.querySelector('meta[name="taa-cloud-workspace"]') !== null;
 const cloudScope = new URLSearchParams(location.search).get('scope') === 'personal' ? 'personal' : 'team';
 const cloud = cloudEnabled ? createCloudWorkspace(cloudScope, validateBackup) : null;
