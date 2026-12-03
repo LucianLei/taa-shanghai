@@ -47,6 +47,9 @@ let ideaFilter = '';
 let catalogFilter = '';
 let activeSessions = new Map();
 let drag = null;
+let dropPreview = null;
+let selectedCourse = null;
+const plannerTip = '把课程拖到日历时间格，松手即保存。也可以先点课程，再点时间格。';
 let toastTimer;
 
 function toast(message) {
@@ -194,7 +197,7 @@ function grid(dayList, lanes, rows, editable = false) {
   const cells = dayList.map(day => `<div class="lanes">${lanes.map(store => {
     const events = overlapLayout(rows.filter(item => item.day === day && (editable || item.store === store)));
     const record = !editable && archived(day, store);
-    return `<div class="lane" data-lane="${day}" data-editable="${editable}" data-grid-start="${earliest * 60}"
+    return `<div class="lane" data-lane="${day}" data-editable="${editable}" data-grid-start="${earliest * 60}" data-grid-end="${latest * 60}"
       title="${editable ? '' : record ? html(storeOf(store).name) + ' · ' + displayDate(record.checked) : '无抓取记录'}">
       ${events.map(({item,start,end,column,columns}) => {
         const key = editable ? item.id : `${store}/${item.id}`;
@@ -562,7 +565,7 @@ function courseCatalog() {
 
 function catalogItems() {
   const visible = courseCatalog().filter(item => item.title.toLowerCase().includes(catalogFilter.toLowerCase()));
-  return visible.length ? visible.map(item => `<li>${button(html(item.title),'catalog-plan','secondary small',`data-title="${html(item.title)}" data-minutes="${item.minutes}" data-source="${html(storeOf(item.store).name)}" draggable="true"`)}</li>`).join('') : '<li class="muted">暂无匹配课程。也可以手动新增。</li>';
+  return visible.length ? visible.map(item => `<li>${button(html(item.title),'catalog-plan','secondary small',`data-title="${html(item.title)}" data-minutes="${item.minutes}" data-source="${html(storeOf(item.store).name)}" aria-pressed="${selectedCourse?.title === item.title}" draggable="true"`)}</li>`).join('') : '<li class="muted">暂无匹配课程。也可以手动新增。</li>';
 }
 
 function plannerPage() {
@@ -570,7 +573,7 @@ function plannerPage() {
   const rows = workspace.plan.filter(item => dayList.includes(item.day)).sort(sortEvents);
   return heading('课程编排','用官网课程或自定义课程，排出七宝的试行课表。',button('导出 Numbers 可打开的 XLSX','export','primary',rows.length ? '' : 'disabled')) +
     `<div class="panel filters"><div class="filter-row"><span class="filter-label">模板时段</span>${rangeControls(planner,'planner')}${button('＋ 排课','add-plan')}</div></div>
-    <div class="planner"><aside class="panel catalog"><h2>官网课程库</h2><label>搜索课程 <input type="search" data-field="catalog-filter" value="${html(catalogFilter)}"></label><p class="status-text">点击课程填写时间，或拖到右侧日历。</p><ul class="catalog-list" id="catalog-results">${catalogItems()}</ul></aside>
+    <div class="planner ${selectedCourse ? 'placing-course' : ''}"><aside class="panel catalog"><h2>官网课程库</h2><label>搜索课程 <input type="search" data-field="catalog-filter" value="${html(catalogFilter)}"></label><p class="status-text" id="planner-tip" aria-live="polite">${selectedCourse ? html(placementTip()) : plannerTip}</p><ul class="catalog-list" id="catalog-results">${catalogItems()}</ul></aside>
     <div>${Array.from({length:planner.span / 7}, (_, i) => {
       const week = dayList.slice(i*7,i*7+7);
       return `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]}</h2><span class="status-text">北京时间</span></div>${grid(week,['R705'],rows.filter(item => week.includes(item.day)),true)}</section>`;
@@ -671,6 +674,19 @@ function editNode(item, parent = null) {
     item && !hasChildren && (() => change({...workspace,nodes:workspace.nodes.filter(row => row.id !== item.id)},'事项已删除')));
 }
 
+function savePlan(next, item, action = item ? '已更新场次' : '已排课') {
+  if (!dateValid(next.day) || !timeValid(next.start) || !timeValid(next.end)) throw Error('请填写有效的日期和时间。');
+  if (duration(next) <= 0) throw Error('结束时间必须晚于开始时间。');
+  const conflict = workspace.plan.some(row => row.id !== next.id && row.day === next.day && row.start < next.end && row.end > next.start);
+  const summary = `${action} · ${shortDate(next.day)} ${next.start}–${next.end}`;
+  const saved = change({...workspace,plan:replaceRecord(workspace.plan,item,next)}, conflict ? summary + ' · 与其他场次重叠' : summary);
+  if (saved && !dates(planner).includes(next.day)) {
+    planner.day = monday(next.day);
+    render();
+  }
+  return saved;
+}
+
 function editPlan(item, seed = {}) {
   const initial = item ?? seed;
   const start = initial.start || '13:00';
@@ -683,17 +699,7 @@ function editPlan(item, seed = {}) {
     data => {
       const next = {id: item?.id ?? id(),title:required(data,'title','请填写课程名称。'),day:data.get('day'),
         start:data.get('start'),end:data.get('end'),source:initial.source || '',note:data.get('note').trim()};
-      if (!dateValid(next.day) || !timeValid(next.start) || !timeValid(next.end)) throw Error('请填写有效的日期和时间。');
-      if (duration(next) <= 0) throw Error('结束时间必须晚于开始时间。');
-      const conflict = workspace.plan.some(row => row.id !== next.id && row.day === next.day && row.start < next.end && row.end > next.start);
-      let message = '场次已保存';
-      if (conflict) message += '，与同日其他场次时间重叠。';
-      const saved = change({...workspace,plan:replaceRecord(workspace.plan,item,next)},message);
-      if (saved && !dates(planner).includes(next.day)) {
-        planner.day = monday(next.day);
-        render();
-      }
-      return saved;
+      return savePlan(next,item);
     }, item && (() => change({...workspace,plan:workspace.plan.filter(row => row.id !== item.id)},'场次已删除')));
 }
 
@@ -857,8 +863,13 @@ document.querySelector('#backup').onclick = backupDialog;
 
 document.addEventListener('click', event => {
   const target = event.target.closest('[data-action]');
-  if (!target || target.disabled) return;
-  const {action, value, key, day, title, minutes, source} = target.dataset;
+  if (!target) {
+    const lane = event.target.closest('.lane[data-editable="true"]');
+    if (lane && selectedCourse) commitPlacement(lane,event.clientY,selectedCourse);
+    return;
+  }
+  if (target.disabled) return;
+  const {action, value, key, day} = target.dataset;
   const current = target.dataset.target === 'compare' ? compare : planner;
   const navigate = () => { render(); refreshData(); };
   switch (action) {
@@ -904,7 +915,9 @@ document.addEventListener('click', event => {
     case 'edit-node': editNode(workspace.nodes.find(row => row.id === key)); break;
     case 'add-plan': editPlan(null,{day}); break;
     case 'edit-plan': editPlan(workspace.plan.find(row => row.id === key)); break;
-    case 'catalog-plan': editPlan(null,{title,minutes:Number(minutes),source}); break;
+    case 'catalog-plan':
+      stageCourse(selectedCourse?.title === target.dataset.title ? null : catalogDrag(target));
+      break;
     case 'get-backup':
       download(new Blob([JSON.stringify({version:1,...workspace},null,2)],{type:'application/json'}), `taa-workspace-${shanghaiDate()}.json`);
       break;
@@ -959,46 +972,128 @@ document.addEventListener('input', event => {
   }
 });
 
-document.addEventListener('dragstart', event => {
-  const target = event.target.closest('[draggable="true"]');
-  if (!target) return;
-  const {action,key,title,minutes,source} = target.dataset;
-  drag = action === 'edit-plan' ? {item:workspace.plan.find(row => row.id === key)} : {title,minutes:Number(minutes),source};
-  event.dataTransfer.setData('text/plain','TAA');
-  event.dataTransfer.effectAllowed = action === 'edit-plan' ? 'move' : 'copy';
-});
-document.addEventListener('dragover', event => {
-  const lane = event.target.closest('.lane[data-editable="true"]');
-  if (lane && drag) {
-    event.preventDefault();
-    lane.classList.add('dragover');
+function catalogDrag(button) {
+  const {title,minutes,source} = button.dataset;
+  return {title,minutes:Number(minutes),source,offset:0};
+}
+
+function placementTip() {
+  return `已选「${selectedCourse.title}」，点日历时间格即可排课。`;
+}
+
+function stageCourse(course) {
+  selectedCourse = course;
+  page.querySelector('.planner')?.classList.toggle('placing-course', Boolean(course));
+  const tip = page.querySelector('#planner-tip');
+  if (tip) tip.textContent = course ? placementTip() : plannerTip;
+  for (const option of page.querySelectorAll('[data-action="catalog-plan"]')) {
+    option.setAttribute('aria-pressed', String(course?.title === option.dataset.title));
   }
+}
+
+function plannerPlacement(lane, clientY, source) {
+  const existing = source.id ? workspace.plan.find(row => row.id === source.id) : null;
+  if (source.id && !existing) return null;
+  const length = existing ? duration(existing) : source.minutes;
+  if (!Number.isInteger(length) || length <= 0) return null;
+  const gridStart = Number(lane.dataset.gridStart);
+  const gridEnd = Number(lane.dataset.gridEnd);
+  const height = lane.getBoundingClientRect().height;
+  const step = 15;
+  const maximum = Math.floor(Math.min(gridEnd - step, 1439 - length) / step) * step;
+  if (!height || maximum < gridStart) return null;
+  const minutes = (clientY - lane.getBoundingClientRect().top) * (gridEnd - gridStart) / height - source.offset;
+  const start = Math.max(gridStart, Math.min(maximum, gridStart + Math.round(minutes / step) * step));
+  return {existing,length,start,top:(start - gridStart) / (gridEnd - gridStart) * 100};
+}
+
+function clearDropPreview() {
+  dropPreview?.remove();
+  dropPreview = null;
+}
+
+function commitPlacement(lane, clientY, source) {
+  clearDropPreview();
+  const position = plannerPlacement(lane,clientY,source);
+  if (!position) return toast('此处无法容纳这节课，请选择更早的时间。');
+  const {existing,start,length} = position;
+  const day = lane.dataset.lane;
+  const begin = clock(start);
+  const end = clock(start + length);
+  if (existing?.day === day && existing.start === begin && existing.end === end) return;
+  if (selectedCourse) stageCourse(null);
+  const next = {...(existing ?? {id:id(),title:source.title,source:source.source,note:''}),day,start:begin,end};
+  savePlan(next,existing,existing ? '已移动场次' : '已排课');
+}
+
+document.addEventListener('dragstart', event => {
+  const target = event.target.closest('[draggable="true"][data-action]');
+  if (!target || !event.dataTransfer) return;
+  const {action,key} = target.dataset;
+  if (action === 'edit-plan') {
+    const item = workspace.plan.find(row => row.id === key);
+    const bounds = target.getBoundingClientRect();
+    const lane = target.closest('.lane');
+    if (!item || !lane || !bounds.height) return;
+    const range = Number(lane.dataset.gridEnd) - Number(lane.dataset.gridStart);
+    const offset = (event.clientY - bounds.top) * range / lane.getBoundingClientRect().height;
+    drag = {id:key,offset:Math.max(0, Math.min(duration(item), offset))};
+  } else if (action === 'catalog-plan') {
+    drag = catalogDrag(target);
+  } else return;
+  event.dataTransfer.setData('text/plain','TAA');
+  event.dataTransfer.effectAllowed = drag.id ? 'move' : 'copy';
 });
-document.addEventListener('dragleave', event => {
+
+document.addEventListener('dragover', event => {
+  if (!drag) return;
   const lane = event.target.closest('.lane[data-editable="true"]');
-  if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove('dragover');
+  const position = lane && plannerPlacement(lane,event.clientY,drag);
+  if (!position) { clearDropPreview(); return; }
+  event.preventDefault();
+  event.dataTransfer.dropEffect = drag.id ? 'move' : 'copy';
+  if (dropPreview?.parentElement !== lane) {
+    clearDropPreview();
+    dropPreview = document.createElement('div');
+    dropPreview.className = 'planner-drop-preview';
+    dropPreview.setAttribute('aria-hidden','true');
+    lane.append(dropPreview);
+  }
+  const {existing,start,length,top} = position;
+  const visibleMinutes = Number(lane.dataset.gridEnd) - Number(lane.dataset.gridStart);
+  dropPreview.style.top = top + '%';
+  dropPreview.style.height = Math.min(length / visibleMinutes * 100,100 - top) + '%';
+  dropPreview.textContent = `${clock(start)}–${clock(start + length)} · ${existing?.title ?? drag.title}`;
 });
+
+document.addEventListener('dragleave', event => {
+  const lane = dropPreview?.parentElement;
+  if (lane && lane.contains(event.target) && !lane.contains(event.relatedTarget)) clearDropPreview();
+});
+
 document.addEventListener('dragend', () => {
   drag = null;
-  document.querySelectorAll('.dragover').forEach(lane => lane.classList.remove('dragover'));
+  clearDropPreview();
 });
+
 document.addEventListener('drop', event => {
   const lane = event.target.closest('.lane[data-editable="true"]');
   if (!lane || !drag) return;
   event.preventDefault();
-  lane.classList.remove('dragover');
   const source = drag;
   drag = null;
-  const bounds = lane.getBoundingClientRect();
-  const length = source.item ? duration(source.item) : source.minutes;
-  const gridStart = Number(lane.dataset.gridStart);
-  const hour = Number.parseInt(lane.closest('.calendar').style.getPropertyValue('--hour-height'),10);
-  const start = Math.min(1439 - length, gridStart + 15 * Math.round((event.clientY - bounds.top) * 4 / hour));
-  const seed = {...source,day:lane.dataset.lane,start:clock(start),end:clock(start + length)};
-  editPlan(source.item ? {...source.item,day:seed.day,start:seed.start,end:seed.end} : null,seed);
+  commitPlacement(lane,event.clientY,source);
 });
 
-window.addEventListener('hashchange', () => { render(); document.querySelector('main').focus({preventScroll:true}); });
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && selectedCourse && !dialog.open) stageCourse(null);
+});
+
+window.addEventListener('hashchange', () => {
+  selectedCourse = null;
+  render();
+  document.querySelector('main').focus({preventScroll:true});
+});
 window.addEventListener('storage', event => {
   if (event.key !== storageKey) return;
   try { workspace = event.newValue ? validateBackup(JSON.parse(event.newValue)) : blank(); render(); }
