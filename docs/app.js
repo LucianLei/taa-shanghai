@@ -128,7 +128,7 @@ function tone(number) {
   return `--color:${colors[i]};--tint:${tints[i]}`;
 }
 function storeLabel(number, name = storeOf(number).name) {
-  return `<span class="store-dot" style="${tone(number)}" aria-hidden="true"></span>${html(name)}`;
+  return `<span class="store-dot" data-store="${html(number)}" style="${tone(number)}" aria-hidden="true"></span>${html(name)}`;
 }
 function archived(day, store) { return months.get(day.slice(0, 7))?.data?.[day]?.[store]; }
 
@@ -249,7 +249,7 @@ function calendarPage() {
   const warnings = Object.values(index.results).filter(item => item.error).length;
   const currentStatus = `最近尝试 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
   return intro + `<section class="panel filters" aria-label="课表筛选">
-    <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
+    <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
   </section>
   <div class="metrics">${compare.stores.map(number => {
