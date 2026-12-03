@@ -241,24 +241,19 @@ function weeklyCourseChart(week, stores, sessions) {
     if (counts) counts.set(session.store, (counts.get(session.store) ?? 0) + 1);
   }
   const highest = Math.max(1, ...[...totals.values()].flatMap(counts => [...counts.values()]));
-  const bars = week.map((day, i) => `<div class="weekly-day"><div class="weekly-bars">
+  const bars = week.map((day, i) => `<div class="weekly-day" role="group" aria-label="${weekdays[i]} ${shortDate(day)}"><div class="weekly-bars">
     ${stores.map(store => {
       const count = totals.get(day).get(store);
-      return `<div class="weekly-slot" title="${html(storeOf(store).name)} · ${count === null ? '未归档' : count + ' 场'}">
-        <span class="weekly-bar ${count === null ? 'unavailable' : ''}" data-store="${store}"
-          style="${tone(store)};--bar:${(count ?? 0) / highest * 100}%"><span>${count ?? '—'}</span></span>
+      const label = `${html(storeOf(store).name)} · ${count === null ? '未归档' : count + ' 场'}`;
+      return `<div class="weekly-slot" title="${label}">
+        <span class="weekly-bar ${count === null ? 'unavailable' : ''}" data-store="${store}" role="img" aria-label="${label}"
+          style="${tone(store)};--bar:${(count ?? 0) / highest * 100}%"><span aria-hidden="true">${count ?? '—'}</span></span>
       </div>`;
     }).join('')}</div><span>${weekdays[i]} <small>${shortDate(day)}</small></span></div>`).join('');
   return `<section class="panel"><div class="panel-head"><div><h2>每日排课场次</h2><p class="status-text">${week[0]} 至 ${week[6]} · — 表示未归档</p></div>
     <div class="chips" aria-label="门店图例">${stores.map(store => `<span class="chart-legend">${storeLabel(store)}</span>`).join('')}</div></div>
-    <div class="scroll" tabindex="0" role="region" aria-label="每日排课场次图和表格，可横向滚动">
-      <div class="weekly-chart" aria-hidden="true">${bars}</div>
-      <table class="table weekly-table"><thead><tr><th scope="col">门店</th>${weekdays.map(day => `<th scope="col">${day}</th>`).join('')}<th scope="col">合计</th></tr></thead>
-      <tbody>${stores.map(store => {
-        const values = week.map(day => totals.get(day).get(store));
-        return `<tr><th scope="row">${storeLabel(store)}</th>${values.map(count => `<td>${count ?? '—'}</td>`).join('')}
-          <td>${values.some(count => count !== null) ? values.reduce((sum,count) => sum + (count ?? 0),0) : '—'}</td></tr>`;
-      }).join('')}</tbody></table>
+    <div class="scroll" tabindex="0" role="region" aria-label="每日排课场次条形图，可横向滚动">
+      <div class="weekly-chart">${bars}</div>
     </div></section>`;
 }
 

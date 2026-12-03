@@ -72,8 +72,6 @@ main{margin-left:218px;min-width:0;padding:0 clamp(18px,3.2vw,44px) 36px}.masthe
 .weekly-bar[data-store="R705"]{background:var(--qibao-gradient)}
 .weekly-bar.unavailable{background:var(--line)}
 .weekly-bar>span{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font-size:12px;font-weight:700;color:var(--ink);padding-bottom:2px}
-.weekly-table{min-width:590px}
-.weekly-table :is(th,td):not(:first-child){text-align:center}
 .chart-legend{font-size:14px;color:var(--muted);padding-right:8px}
 
 .sr-only{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
