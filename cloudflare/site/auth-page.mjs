@@ -52,15 +52,22 @@ export function loginPage() {
     <p id="login-status" class="error" role="status"></p>`, '<script src="/auth/login.js" defer></script>');
 }
 
-export function membersPage(members,invite='',message='') {
+export const formProof = proof => `<input type="hidden" name="csrf" value="${escape(proof)}">`;
+
+export function formErrorPage(path,label) {
+  return page('请重新提交', `<h1>请重新提交</h1><p>页面状态已失效。请返回后再操作一次。</p>
+    <a href="${escape(path)}">${escape(label)}</a>`);
+}
+
+export function membersPage(members,proof,invite='',message='') {
   return page('成员名单', `<h1>成员名单</h1><a href="/#attendance">返回工作区</a>
     ${message ? `<p role="status">${escape(message)}</p>` : ''}
     ${invite ? `<label>专属邀请链接 <input readonly value="${escape(invite)}" dir="ltr" aria-label="专属邀请链接"></label>
       <p class="muted">把这条链接单独发给对应的同事。换设备时仍可使用这条链接。</p>` : ''}
-    <form action="/auth/members" method="post"><label>同事姓名<input name="name" required maxlength="80"></label>
+    <form action="/auth/members" method="post">${formProof(proof)}<label>同事姓名<input name="name" required maxlength="80"></label>
       <button name="operation" value="add">添加并生成邀请</button></form>
     ${members.map(row=>`<div class="entry"><p><strong>${escape(row.name)}</strong> · ${row.role === 'owner' ? '管理员' : row.active ? '已启用' : '已停用'}</p>
-      ${row.role === 'owner' ? '' : `<form action="/auth/members" method="post"><input type="hidden" name="id" value="${escape(row.id)}">
+      ${row.role === 'owner' ? '' : `<form action="/auth/members" method="post">${formProof(proof)}<input type="hidden" name="id" value="${escape(row.id)}">
         <button class="quiet" name="operation" value="rotate">生成新链接</button>
         ${row.active ? '<button class="quiet" name="operation" value="disable">停用</button>' : ''}
       </form>`}</div>`).join('')}`);

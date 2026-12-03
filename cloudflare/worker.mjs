@@ -1,5 +1,5 @@
 import { json, workspace, privateHeaders } from './workspace.mjs';
-import { escape, headers as pageHeaders, loginPage, loginScript, membersPage } from './site/auth-page.mjs';
+import { escape, headers as pageHeaders, formErrorPage, formProof, loginPage, loginScript, membersPage } from './site/auth-page.mjs';
 
 const cookieName = '__Host-taa_session';
 const sessionSeconds = 30 * 24 * 60 * 60;
@@ -11,7 +11,7 @@ const validKey = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(val
 const timestamp = () => Math.floor(Date.now()/1000);
 const nameOf = value => typeof value === 'string' ? value.trim().normalize('NFKC').replace(/\s+/g,' ') : '';
 const sameOrigin = request => request.headers.get('Origin') === new URL(request.url).origin;
-const html = content => new Response(content,{headers:pageHeaders});
+const html = (content,status=200) => new Response(content,{status,headers:pageHeaders});
 const cookie = (token,maxAge) => `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`;
 const home = headers => new Response(null,{status:303,headers:{...privateHeaders,...headers,Location:'/#attendance'}});
 const recognized = /^(?:\/|\/[a-z0-9-]+\.(?:js|css)|\/data\/(?:index|\d{4}-\d{2})\.json)$/;
@@ -20,6 +20,24 @@ function sessionToken(request) {
   const entry = (request.headers.get('Cookie') ?? '').split(/;\s*/).find(item => item.startsWith(cookieName+'='));
   const token = entry?.slice(cookieName.length+1);
   return validKey(token) ? token : null;
+}
+
+const sessionProof = request => hash('taa-form-v1:' + sessionToken(request));
+
+async function protectedForm(request, proof) {
+  const origin = request.headers.get('Origin');
+  const site = request.headers.get('Sec-Fetch-Site');
+  if ((origin && origin !== 'null' && !sameOrigin(request)) || site === 'cross-site' || site === 'same-site') return null;
+  if (!/^application\/x-www-form-urlencoded(?:;|$)/i.test(request.headers.get('Content-Type') ?? '') ||
+      Number(request.headers.get('Content-Length')) > 2048) return null;
+  const body = await request.text();
+  if (body.length > 2048) return null;
+  const form = new URLSearchParams(body);
+  const submitted = form.get('csrf');
+  if (!validKey(submitted)) return null;
+  let difference = 0;
+  for (let i=0; i<proof.length; i++) difference |= submitted.charCodeAt(i) ^ proof.charCodeAt(i);
+  return difference === 0 ? form : null;
 }
 
 async function signedIn(request, env) {
@@ -56,12 +74,12 @@ async function login(request, env) {
 
 async function members(request, env, user) {
   if (user.role !== 'owner') return json({error:'此页面仅管理员可用。'},403);
+  const proof = await sessionProof(request);
   let invitation = '';
   let message = '';
   if (request.method === 'POST') {
-    if (!sameOrigin(request)) return json({error:'请求来源有误。'},403);
-    if (Number(request.headers.get('Content-Length')) > 2048) return json({error:'请求格式有误。'},400);
-    const form = await request.formData();
+    const form = await protectedForm(request,proof);
+    if (!form) return html(formErrorPage('/auth/members','返回成员名单'),403);
     const action = form.get('operation');
     const memberId = form.get('id');
     if (action === 'add') {
@@ -88,7 +106,7 @@ async function members(request, env, user) {
     } else return json({error:'不支持此操作。'},400);
   } else if (request.method !== 'GET') return json({error:'不支持此操作。'},405);
   const roster = await env.DB.prepare('SELECT id,name,role,active FROM members ORDER BY role DESC,name').all();
-  return html(membersPage(roster.results,invitation,message));
+  return html(membersPage(roster.results,proof,invitation,message));
 }
 
 async function appPage(request, env, url, user) {
@@ -107,7 +125,7 @@ async function appPage(request, env, url, user) {
   if (!asset.ok || url.pathname !== '/' || request.method === 'HEAD') return asset;
   const body = await asset.text();
   const extras = `<span class="status-text">${escape(user.name)}</span>${user.role === 'owner' ?
-    '<a class="button secondary" href="/auth/members">成员名单</a>' : ''}<form method="post" action="/auth/logout"><button class="button secondary">退出</button></form>`;
+    '<a class="button secondary" href="/auth/members">成员名单</a>' : ''}<form method="post" action="/auth/logout">${formProof(await sessionProof(request))}<button class="button secondary">退出</button></form>`;
   return new Response(body.replace('</head>', '<meta name="taa-cloud-workspace" content="enabled">\n</head>')
     .replace('<div id="workspace-controls"></div>', '<div id="workspace-controls"></div>'+extras),
     {headers:{...privateHeaders,'Content-Type':'text/html;charset=utf-8','Referrer-Policy':'no-referrer'}});
@@ -127,7 +145,9 @@ export default {
         return json({error:'请从专属邀请链接重新登录。'},401);
       }
       if (url.pathname === '/auth/logout') {
-        if (request.method !== 'POST' || !sameOrigin(request)) return json({error:'请求来源有误。'},403);
+        if (request.method !== 'POST' || !await protectedForm(request,await sessionProof(request))) {
+          return html(formErrorPage('/#attendance','返回工作区'),403);
+        }
         await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await hash(sessionToken(request))).run();
         return home({'Set-Cookie':cookie('',0)});
       }
