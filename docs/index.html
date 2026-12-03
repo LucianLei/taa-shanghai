@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f8fc">
+  <title>TAA 工作台 · 上海</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#content">跳到内容</a>
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><strong>TAA 工作台</strong><span>上海 · 七宝</span></div></div>
+    <nav aria-label="工作台导航" id="nav">
+      <a href="#calendar" data-page="calendar"><span aria-hidden="true">▦</span>课表分析</a>
+      <a href="#ideas" data-page="ideas"><span aria-hidden="true">◇</span>想法收集</a>
+      <a href="#roadmap" data-page="roadmap"><span aria-hidden="true">⌘</span>推进流程</a>
+      <a href="#planner" data-page="planner"><span aria-hidden="true">▤</span>课程编排</a>
+    </nav>
+    <div class="sidebar-footer"><button class="sidebar-button" id="backup" type="button"><span aria-hidden="true">⚙</span>数据备份</button><p>Today at Apple · 上海</p></div>
+  </aside>
+  <main id="content" tabindex="-1">
+    <div class="masthead"><span>Today at Apple <b>/</b> 上海</span><button type="button" id="quick-idea" class="button secondary">＋ 记录想法</button></div>
+    <div id="page"></div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title"></dialog>
+  <div id="notice" role="status" aria-live="polite"></div>
+</body>
+</html>

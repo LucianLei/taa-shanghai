@@ -1,0 +1,583 @@
+import { exportPlan } from './xlsx.js';
+
+const page = document.querySelector('#page');
+const dialog = document.querySelector('#dialog');
+const status = document.querySelector('#notice');
+const storageKey = 'taa-shanghai-workspace-v1';
+const root = new URL('./data/', location.href);
+const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+const colors = ['#5a3dcc','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
+const tints = ['#ede7ff','#ddf4ed','#ffebdc','#e3efff','#f9e2ef','#e9f4dc','#faf0d6','#ece7fa'];
+const blank = () => ({ideas: [], nodes: [], plan: []});
+const shanghaiDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+const addDays = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+const monday = day => addDays(day, -((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7));
+const parseTime = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3));
+const clock = mins => [Math.floor(mins / 60), mins % 60].map(x => String(x).padStart(2, '0')).join(':');
+const duration = item => parseTime(item.end) - parseTime(item.start);
+const shortDate = date => date.slice(5).replace('-', '/');
+const displayDate = value => value.replace('T', ' ').slice(0, 16);
+const id = () => crypto.randomUUID();
+const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+const dateValid = value => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) && Number.isFinite(Date.parse(value)) && addDays(value, 0) === value;
+const timeValid = value => typeof value === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(value);
+const sortEvents = (a,b) => a.day.localeCompare(b.day) || a.start.localeCompare(b.start) || a.end.localeCompare(b.end);
+const heading = (title, subtitle, action = '') => `<header class="heading"><div><h1>${title}</h1><p class="subtitle">${subtitle}</p></div>${action}</header>`;
+const button = (label, action, kind = 'secondary', attrs = '') => `<button type="button" class="button ${kind}" data-action="${action}" ${attrs}>${label}</button>`;
+const chip = (label, action, selected, attrs = '') => `<button type="button" class="chip" data-action="${action}" aria-pressed="${selected}" ${attrs}>${label}</button>`;
+const empty = message => `<p class="empty">${message}</p>`;
+
+let workspace = blank();
+let loadProblem = '';
+try {
+  const previous = localStorage.getItem(storageKey);
+  if (previous) workspace = validateBackup(JSON.parse(previous));
+} catch { loadProblem = '无法读取本机工作区。可以通过「数据备份」恢复此前导出的文件。'; }
+let index;
+let archiveError = '';
+const months = new Map();
+const compare = { day: monday(shanghaiDate()), span: 7, stores: ['R705', 'R678'], layout: 'side' };
+const planner = { day: monday(shanghaiDate()), span: 7 };
+let flowMode = 'list';
+let ideaFilter = '';
+let catalogFilter = '';
+let activeSessions = new Map();
+let drag = null;
+let toastTimer;
+
+function toast(message) {
+  status.textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { status.textContent = ''; }, 5000);
+}
+
+function change(next, message) {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(next));
+    workspace = next;
+    loadProblem = '';
+    render();
+    toast(message);
+    return true;
+  } catch {
+    toast('浏览器无法保存，工作区没有被覆盖。');
+    return false;
+  }
+}
+
+function validateBackup(data) {
+  const text = (value, max = 300) => typeof value === 'string' && value.length <= max;
+  const unique = rows => new Set(rows.map(row => row.id)).size === rows.length;
+  if (!data || !['ideas','nodes','plan'].every(key => Array.isArray(data[key]) && data[key].length <= 10000 && data[key].every(row => row && text(row.id, 100) && row.id) && unique(data[key]))) throw Error('备份文件结构不正确。');
+  if (!data.ideas.every(row => text(row.title) && row.title.trim() && text(row.body, 4000) && text(row.updated, 40))) throw Error('备份中的想法格式不正确。');
+  if (!data.plan.every(row => text(row.title) && row.title.trim() && dateValid(row.day) && timeValid(row.start) && timeValid(row.end) && duration(row) > 0 && text(row.source ?? '') && text(row.note ?? '', 1500))) throw Error('备份中的课程格式不正确。');
+  if (!data.nodes.every(row => text(row.title) && row.title.trim() && text(row.note, 1500) && (row.parent === null || text(row.parent, 100)))) throw Error('备份中的流程格式不正确。');
+  for (const node of data.nodes) {
+    let current = node;
+    for (let level = 1; current.parent !== null; level++) {
+      if (level === 3) throw Error('推进流程最多三级。');
+      current = data.nodes.find(row => row.id === current.parent);
+      if (!current) throw Error('备份中的上级流程缺失。');
+    }
+  }
+  return {ideas: data.ideas, nodes: data.nodes, plan: data.plan};
+}
+
+async function getJSON(url) {
+  const response = await fetch(url, {cache: 'no-cache'});
+  if (!response.ok) throw Error(response.status);
+  return response.json();
+}
+
+async function loadIndex() {
+  archiveError = '';
+  try { index = await getJSON(new URL('index.json', root)); }
+  catch { archiveError = '无法读取公开课表，请稍后重试。'; }
+  render();
+  refreshData();
+}
+
+function fetchMonth(month) {
+  if (!months.has(month)) {
+    const entry = {data: null, error: false};
+    months.set(month, entry);
+    getJSON(new URL(month + '.json', root)).then(data => { entry.data = data; })
+      .catch(() => { entry.error = true; }).finally(render);
+  }
+}
+
+function dates(state) { return Array.from({length: state.span}, (_, offset) => addDays(state.day, offset)); }
+
+function refreshData() {
+  if (!index) return;
+  const listed = dates(compare).map(day => day.slice(0, 7));
+  const currentMonth = shanghaiDate().slice(0, 7);
+  listed.push(currentMonth, addDays(shanghaiDate(), 14).slice(0, 7));
+  for (const month of new Set(listed)) if (index.months.includes(month)) fetchMonth(month);
+}
+
+function storeOf(number) {
+  return index?.stores.find(store => store.id === number) || {id: number, name: number};
+}
+function tone(number) {
+  const position = index?.stores.findIndex(store => store.id === number) ?? -1;
+  const i = Math.max(position, 0);
+  return `--color:${colors[i]};--tint:${tints[i]}`;
+}
+function storeLabel(number, name = storeOf(number).name) {
+  return `<span class="store-dot" style="${tone(number)}" aria-hidden="true"></span>${html(name)}`;
+}
+function archived(day, store) { return months.get(day.slice(0, 7))?.data?.[day]?.[store]; }
+
+function sessionRows(dayList, numbers) {
+  return dayList.flatMap(day => numbers.flatMap(store => Object.entries(archived(day, store)?.sessions ?? {})
+    .map(([sessionId, item]) => ({...item, id: sessionId, day, store}))));
+}
+function rangeControls(state, target) {
+  const changed = target === 'compare' ? 'compare-date' : 'plan-date';
+  return `<div class="controls">
+    ${button('‹', 'shift', 'secondary small', `aria-label="上一时段" data-target="${target}" data-value="-1"`)}
+    <input aria-label="选择起始周" class="date-control" type="date" value="${state.day}" data-field="${changed}">
+    ${button('›', 'shift', 'secondary small', `aria-label="下一时段" data-target="${target}" data-value="1"`)}
+    ${button('本周', 'today', 'secondary small', `data-target="${target}"`)}
+    ${[7,14].map(n => chip(n === 7 ? '一周' : '两周', 'span', state.span === n, `data-target="${target}" data-value="${n}"`)).join('')}
+  </div>`;
+}
+
+function overlapLayout(items) {
+  // A group ends when the next start no longer overlaps any active event.
+  const blocks = [];
+  const ends = [];
+  let boundary = -1;
+  let first = 0;
+  const sizeGroup = () => {
+    for (let i = first; i < blocks.length; i++) blocks[i].columns = ends.length;
+    first = blocks.length;
+    ends.length = 0;
+  };
+  for (const item of [...items].sort(sortEvents)) {
+    const start = parseTime(item.start);
+    const end = start + (item.minutes ?? duration(item));
+    if (start >= boundary) { sizeGroup(); boundary = -1; }
+    let column = ends.findIndex(value => value <= start);
+    if (column < 0) column = ends.length;
+    ends[column] = end;
+    boundary = Math.max(boundary, end);
+    blocks.push({item, start, end, column});
+  }
+  sizeGroup();
+  return blocks;
+}
+
+function grid(dayList, lanes, rows, editable = false) {
+  const earliest = Math.min(10, ...rows.map(item => Math.floor(parseTime(item.start) / 60)));
+  const latest = Math.min(24, Math.max(22, ...rows.map(item => Math.ceil((parseTime(item.start) + (item.minutes ?? duration(item))) / 60))));
+  const hour = 62;
+  const height = (latest - earliest) * hour;
+  const labels = Array.from({length: latest - earliest}, (_, i) => `<span style="top:${i * hour}px">${clock((earliest + i) * 60)}</span>`).join('');
+  const heads = dayList.map((day, i) => `<div class="day-head ${i > 4 ? 'weekend' : ''} ${day === shanghaiDate() ? 'today' : ''}">
+    ${weekdays[i]}<b>${shortDate(day)}</b>
+    ${editable ? button('＋ 排课', 'add-plan', 'quiet small', `data-day="${day}" aria-label="${shortDate(day)} 排课"`) : `<div class="lane-names">${lanes.map(n => `<span>${lanes.length > 1 ? html(storeOf(n).name) : ''}</span>`).join('')}</div>`}</div>`).join('');
+  const cells = dayList.map(day => `<div class="lanes">${lanes.map(store => {
+    const events = overlapLayout(rows.filter(item => item.day === day && (editable || item.store === store)));
+    const record = !editable && archived(day, store);
+    return `<div class="lane" data-lane="${day}" data-editable="${editable}" data-grid-start="${earliest * 60}"
+      title="${editable ? '' : record ? html(storeOf(store).name) + ' · ' + displayDate(record.checked) : '无抓取记录'}">
+      ${events.map(({item,start,end,column,columns}) => {
+        const key = editable ? item.id : `${store}/${item.id}`;
+        if (!editable) activeSessions.set(key, item);
+        const pos = `--top:${(start / 60 - earliest) * hour}px;--height:${Math.max(15, Math.min((end - start) / 60 * hour, (latest - start/60) * hour))}px;--left:calc(${column / columns * 100}% + 2px);--width:calc(${100 / columns}% - 4px)`;
+        return `<button type="button" class="event ${item.removed ? 'removed' : ''}" style="${tone(store)};${pos}" data-action="${editable ? 'edit-plan' : 'session'}" data-key="${html(key)}" draggable="${editable}" aria-label="${html(`${day} ${item.start} 至 ${item.end} ${item.title}${item.removed ? ' · 官网已下架' : ''}`)}"><time>${item.start}</time><span>${html(item.title)}</span></button>`;
+      }).join('')}</div>`;
+  }).join('')}</div>`).join('');
+  return `<div class="scroll" tabindex="0" role="region" aria-label="课程时间表，可横向滚动"><div class="calendar" style="--lanes:${lanes.length};--day-min:${Math.max(118, lanes.length * 82)}px;--hour-height:${hour}px;--grid-height:${height}px"><div class="corner">时间</div>${heads}<div class="time-axis">${labels}</div>${cells}</div></div>`;
+}
+
+function coverage(dayList, stores) {
+  const failures = index.stores.filter(store => index.results[store.id]?.error);
+  return `<details class="coverage"><summary>数据覆盖与官网来源</summary><p>已抓取的日期可能包含零场。日期未归档时无法判断该店是否排课。公开课表只反映已公布的场次。</p>
+  ${failures.length ? `<p>最近抓取有失败门店。已有记录仍可查看。</p>` : ''}
+  <ul>${stores.map(number => {
+    const store = storeOf(number);
+    const result = index.results[number];
+    const count = dayList.filter(day => archived(day, number)).length;
+    return `<li><a href="${html(store.url)}" target="_blank" rel="noopener">${html(store.name)}官网课表</a> · 当前时段已检查 ${count}/${dayList.length} 天 · ${result?.lastSuccess ? '最近成功 ' + displayDate(result.lastSuccess) : '暂无成功抓取'}${result?.error ? ' · 最近抓取失败（' + html(result.error) + '）' : ''}</li>`;
+  }).join('')}</ul><p>商务排课、团队实际参与人数及从未抓到的历史场次不会出现在公开课表统计中。</p></details>`;
+}
+
+function summarize(rows, headingText, extra = '') {
+  if (!rows.length) return `<section class="panel"><div class="panel-head"><h2>${headingText}</h2></div>${empty('当前时段暂无可统计的课程。')}</section>`;
+  const groups = new Map();
+  for (const row of rows) {
+    const group = groups.get(row.title) ?? {count: 0, minutes: 0};
+    group.count++;
+    group.minutes += row.minutes ?? duration(row);
+    groups.set(row.title, group);
+  }
+  return `<section class="panel"><div class="panel-head"><h2>${headingText}</h2><span class="status-text">${rows.length} 场 · ${[...groups.values()].reduce((sum,x) => sum + x.minutes,0)} 分钟</span></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="${headingText}"><table class="table"><thead><tr><th scope="col">课程</th><th scope="col">场次</th><th scope="col">总时长（分钟）</th></tr></thead>
+    <tbody>${[...groups].sort((a,b) => b[1].count-a[1].count || a[0].localeCompare(b[0],'zh')).map(([title, info]) => `<tr><td>${html(title)}</td><td>${info.count}</td><td>${info.minutes}</td></tr>`).join('')}</tbody></table></div>${extra}</section>`;
+}
+
+function calendarPage() {
+  activeSessions = new Map();
+  const intro = heading('上海门店课表', '查看七宝及其他上海门店的公开场次，比较排课时段和课程组合。');
+  if (!index) return intro + `<div class="panel">${empty(archiveError || '正在加载公开课表…')}${archiveError ? button('重新加载', 'retry') : ''}</div>`;
+  const dayList = dates(compare);
+  const all = sessionRows(dayList, compare.stores).sort(sortEvents);
+  const rows = all.filter(item => !item.removed);
+  const monthEntries = [...new Set(dayList.map(day => day.slice(0,7)))].filter(month => index.months.includes(month)).map(month => months.get(month));
+  const loading = monthEntries.some(entry => !entry || (!entry.data && !entry.error));
+  const error = monthEntries.some(entry => entry?.error);
+  const warnings = Object.values(index.results).filter(item => item.error).length;
+  const currentStatus = `最近尝试 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
+  return intro + `<section class="panel filters" aria-label="课表筛选">
+    <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
+    <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
+  </section>
+  <div class="metrics">${compare.stores.map(number => {
+    const items = rows.filter(item => item.store === number);
+    const known = dayList.filter(day => archived(day, number)).length;
+    const periods = [items.filter(item => item.start < '12:00').length, items.filter(item => item.start >= '12:00' && item.start < '18:00').length, items.filter(item => item.start >= '18:00').length];
+    return `<div class="metric"><p>${storeLabel(number)}</p><strong>${known ? items.length + ' 场' : '暂无数据'}</strong><small>${known ? `12 时前 ${periods[0]} · 12–18 时 ${periods[1]} · 18 时起 ${periods[2]}<br>` : ''}已归档 ${known}/${dayList.length} 天</small></div>`;
+  }).join('')}</div>
+  ${loading ? `<div class="panel">${empty('正在加载该时段…')}</div>` : ''}
+  ${error || archiveError ? `<div class="panel">${empty('部分课表加载失败。')}${button('重试', 'retry')}</div>` : ''}
+  ${(!loading && !all.length) ? `<div class="panel">${empty('这个时段没有可显示的公开场次。请查看各店的归档覆盖。')}${coverage(dayList,compare.stores)}</div>` : ''}
+  ${Array.from({length: compare.span / 7}, (_, i) => {
+    const week = dayList.slice(i * 7, i * 7 + 7);
+    const groups = compare.layout === 'stack' ? compare.stores.map(number => [number]) : [compare.stores];
+    return groups.map(numbers => `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]} ${groups.length > 1 ? ' · ' + html(storeOf(numbers[0]).name) : ''}</h2><span class="status-text">${currentStatus}</span></div>${grid(week,numbers,all.filter(item => week.includes(item.day) && numbers.includes(item.store)))}${coverage(week,numbers)}</section>`).join('');
+  }).join('')}
+  ${summarize(rows,'所选门店课程分布')}`;
+}
+
+function ideasPage() {
+  const needle = ideaFilter.toLowerCase();
+  const items = workspace.ideas.filter(item => (item.title + '\n' + item.body).toLowerCase().includes(needle));
+  return heading('想法收集', '记录可以在七宝试行的做法、楼面反馈和待验证的问题。', button('＋ 记录想法','new-idea','primary')) +
+    `<section class="panel filters"><label class="filter-row">搜索想法 <input type="search" class="date-control" data-field="idea-filter" value="${html(ideaFilter)}"></label></section><div id="idea-results">${ideaCards(items)}</div>`;
+}
+function ideaCards(items) {
+  return items.length ? `<div class="cards">${items.map(item => `<article class="card"><h2>${html(item.title)}</h2><p>${html(item.body)}</p><small>更新于 ${html(displayDate(item.updated))}</small><div class="card-actions">${button('编辑','edit-idea','secondary small',`data-key="${html(item.id)}"`)}</div></article>`).join('')}</div>` :
+    `<div class="panel">${empty(ideaFilter ? '没有匹配的想法。' : '还没有想法。点击「记录想法」开始。')}</div>`;
+}
+
+function nodeDepth(node) {
+  return node.parent === null ? 1 : nodeDepth(workspace.nodes.find(item => item.id === node.parent)) + 1;
+}
+function treeChildren(parent, level = 1) {
+  const nodes = workspace.nodes.filter(item => item.parent === parent);
+  if (!nodes.length) return '';
+  if (flowMode === 'map') return nodes.map(item => {
+    const children = treeChildren(item.id, level + 1);
+    return `<div class="branch">${button(html(item.title),'edit-node',`secondary node level-${level}`,`data-key="${html(item.id)}"`)}${children ? `<div class="children">${children}</div>` : ''}</div>`;
+  }).join('');
+  return `<ul>${nodes.map(item => `<li><div class="tree-row"><small>${['','一级','二级','三级'][level]}</small><strong>${html(item.title)}</strong>${button('编辑','edit-node','secondary small',`data-key="${html(item.id)}"`)}${level < 3 ? button('添加子项','new-node','quiet small',`data-key="${html(item.id)}"`) : ''}</div>${item.note ? `<p class="muted">${html(item.note)}</p>` : ''}${treeChildren(item.id,level+1)}</li>`).join('')}</ul>`;
+}
+function roadmapPage() {
+  return heading('推进流程','把七宝的参与度目标拆成最多三级的行动，并随时在列表或思维导图中查看。',button('＋ 新建一级事项','new-node','primary')) +
+    `<section class="panel"><div class="panel-head"><h2>行动结构</h2><div class="chips">${chip('列表','flow-mode',flowMode === 'list','data-value="list"')}${chip('思维导图','flow-mode',flowMode === 'map','data-value="map"')}</div></div>
+    ${workspace.nodes.length ? `<div class="${flowMode === 'map' ? 'scroll' : 'tree-list'}" ${flowMode === 'map' ? 'tabindex="0" role="region" aria-label="推进流程思维导图"' : ''}>${flowMode === 'map' ? `<div class="map">${treeChildren(null)}</div>` : treeChildren(null)}</div>` : empty('先创建一个一级事项，再展开二级和三级行动。')}</section>`;
+}
+
+function courseCatalog() {
+  const catalog = new Map();
+  if (index) {
+    for (const month of months.values()) {
+      for (const stores of Object.values(month.data ?? {})) {
+        for (const [number, record] of Object.entries(stores)) {
+          for (const item of Object.values(record.sessions)) {
+            if (!item.removed && (!catalog.has(item.title) || number === 'R705')) catalog.set(item.title, {...item, store: number});
+          }
+        }
+      }
+    }
+  }
+  return [...catalog.values()].sort((a,b) => a.title.localeCompare(b.title,'zh'));
+}
+
+function catalogItems() {
+  const visible = courseCatalog().filter(item => item.title.toLowerCase().includes(catalogFilter.toLowerCase()));
+  return visible.length ? visible.map(item => `<li>${button(html(item.title),'catalog-plan','secondary small',`data-title="${html(item.title)}" data-minutes="${item.minutes}" data-source="${html(storeOf(item.store).name)}" draggable="true"`)}</li>`).join('') : '<li class="muted">暂无匹配课程。也可以手动新增。</li>';
+}
+
+function plannerPage() {
+  const dayList = dates(planner);
+  const rows = workspace.plan.filter(item => dayList.includes(item.day)).sort(sortEvents);
+  return heading('课程编排','用官网课程或自定义课程，排出七宝的试行课表。',button('导出 Numbers 可打开的 XLSX','export','primary',rows.length ? '' : 'disabled')) +
+    `<div class="panel filters"><div class="filter-row"><span class="filter-label">模板时段</span>${rangeControls(planner,'planner')}${button('＋ 排课','add-plan')}</div></div>
+    <div class="planner"><aside class="panel catalog"><h2>官网课程库</h2><label>搜索课程 <input type="search" data-field="catalog-filter" value="${html(catalogFilter)}"></label><p class="status-text">点击课程填写时间，或拖到右侧日历。</p><ul class="catalog-list" id="catalog-results">${catalogItems()}</ul></aside>
+    <div>${Array.from({length:planner.span / 7}, (_, i) => {
+      const week = dayList.slice(i*7,i*7+7);
+      return `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]}</h2><span class="status-text">北京时间</span></div>${grid(week,['R705'],rows.filter(item => week.includes(item.day)),true)}</section>`;
+    }).join('')}</div></div>${summarize(rows,'编排课程汇总')}
+    ${rows.length ? `<section class="panel"><div class="panel-head"><h2>场次明细</h2></div><div class="scroll" tabindex="0"><table class="table"><thead><tr><th>课程</th><th>日期</th><th>时间</th><th>时长</th><th>操作</th></tr></thead><tbody>${rows.map(item => `<tr><td>${html(item.title)}</td><td>${item.day}</td><td>${item.start}–${item.end}</td><td>${duration(item)} 分钟</td><td>${button('编辑','edit-plan','secondary small',`data-key="${html(item.id)}" aria-label="${html('编辑 ' + item.title)}"`)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
+}
+
+const pages = {calendar: calendarPage, ideas: ideasPage, roadmap: roadmapPage, planner: plannerPage};
+function render() {
+  const name = location.hash.slice(1);
+  const active = Object.hasOwn(pages,name) ? name : 'calendar';
+  for (const link of document.querySelectorAll('nav a')) {
+    if (link.dataset.page === active) link.setAttribute('aria-current','page');
+    else link.removeAttribute('aria-current');
+  }
+  const current = document.activeElement;
+  const action = current?.dataset.action;
+  const value = current?.dataset.value;
+  const key = current?.dataset.key;
+  page.innerHTML = pages[active]();
+  if (action && !dialog.open) {
+    const match = [...page.querySelectorAll('[data-action]')].find(element =>
+      element.dataset.action === action && element.dataset.value === value && element.dataset.key === key && element.dataset.target === current.dataset.target);
+    match?.focus({preventScroll:true});
+  }
+}
+
+const field = (label, name, value, type = 'text', attrs = '') => `<label class="field">${label}<input name="${name}" type="${type}" value="${html(value)}" ${attrs}></label>`;
+const textarea = (label, name, value, max) => `<label class="field">${label}<textarea name="${name}" rows="4" maxlength="${max}">${html(value)}</textarea></label>`;
+function openDialog(title, content, save, remove, confirmLabel = '保存') {
+  if (dialog.open) dialog.close();
+  dialog.innerHTML = `<form><h2 id="dialog-title">${title}</h2>${content}
+    <div class="form-error" role="alert"></div><div class="dialog-actions">
+    ${remove ? button('删除','delete','danger') : ''}${button(save ? '取消' : '关闭','close')}
+    ${save ? `<button class="button" type="submit">${confirmLabel}</button>` : ''}</div></form>`;
+  const form = dialog.querySelector('form');
+  const error = form.querySelector('.form-error');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!save) { dialog.close(); return; }
+    const submit = form.querySelector('button[type=submit]');
+    submit.disabled = true;
+    error.textContent = '';
+    try {
+      if (await save(new FormData(form))) dialog.close();
+    } catch (exception) { error.textContent = exception.message; }
+    finally { submit.disabled = false; }
+  };
+  form.querySelector('[data-action="close"]').onclick = () => dialog.close();
+  if (remove) form.querySelector('[data-action="delete"]').onclick = () => {
+    openDialog('确认删除', '<p>确认删除这条记录？</p>', () => remove(), null, '确认删除');
+  };
+  dialog.showModal();
+}
+
+function required(data, name, message) {
+  const text = data.get(name).trim();
+  if (!text) throw Error(message);
+  return text;
+}
+function replaceRecord(records, existing, next) {
+  return existing ? records.map(item => item.id === existing.id ? next : item) : [next, ...records];
+}
+
+function editIdea(item) {
+  openDialog(item ? '编辑想法' : '记录想法', field('标题','title',item?.title,'text','required maxlength="300" autofocus') + textarea('内容','body',item?.body,4000),
+    data => {
+      const row = {id: item?.id ?? id(), title: required(data,'title','请填写想法标题。'), body: data.get('body').trim(), updated: new Intl.DateTimeFormat('sv-SE',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Shanghai'}).format(new Date())};
+      return change({...workspace, ideas: replaceRecord(workspace.ideas,item,row)},'想法已保存');
+    }, item && (() => change({...workspace,ideas:workspace.ideas.filter(row => row.id !== item.id)},'想法已删除')));
+}
+
+function editNode(item, parent = null) {
+  parent = item?.parent ?? parent;
+  const level = parent ? nodeDepth(workspace.nodes.find(row => row.id === parent)) + 1 : 1;
+  if (level > 3) return;
+  const hasChildren = item && workspace.nodes.some(row => row.parent === item.id);
+  openDialog((item ? '编辑' : '新建') + ['','一级','二级','三级'][level] + '事项',
+    field('事项','title',item?.title,'text','required maxlength="300" autofocus') + textarea('说明','note',item?.note,1500) +
+      (item && level < 3 ? button('＋ 添加子项','new-node','secondary',`data-key="${html(item.id)}"`) : '') +
+      (hasChildren ? '<p class="status-text">有子项的事项需在移除子项后删除。</p>' : ''),
+    data => change({...workspace, nodes: replaceRecord(workspace.nodes,item,{id:item?.id ?? id(),parent,
+      title:required(data,'title','请填写事项标题。'),note:data.get('note').trim()})},'事项已保存'),
+    item && !hasChildren && (() => change({...workspace,nodes:workspace.nodes.filter(row => row.id !== item.id)},'事项已删除')));
+}
+
+function editPlan(item, seed = {}) {
+  const initial = item ?? seed;
+  const start = initial.start || '13:00';
+  const end = initial.end || clock(Math.min(parseTime(start) + (initial.minutes || 60), 1439));
+  openDialog(item ? '编辑场次' : '添加场次',
+    field('课程名称','title',initial.title,'text','required maxlength="300" autofocus') +
+    field('日期','day',initial.day || (planner.day === monday(shanghaiDate()) ? shanghaiDate() : planner.day),'date','required') +
+    `<div class="form-row">${field('开始','start',start,'time','required')}${field('结束','end',end,'time','required')}</div>` +
+    (initial.source ? `<p class="status-text">课程来源 · ${html(initial.source)}</p>` : '') + textarea('备注','note',initial.note,1500),
+    data => {
+      const next = {id: item?.id ?? id(),title:required(data,'title','请填写课程名称。'),day:data.get('day'),
+        start:data.get('start'),end:data.get('end'),source:initial.source || '',note:data.get('note').trim()};
+      if (!dateValid(next.day) || !timeValid(next.start) || !timeValid(next.end)) throw Error('请填写有效的日期和时间。');
+      if (duration(next) <= 0) throw Error('结束时间必须晚于开始时间。');
+      const conflict = workspace.plan.some(row => row.id !== next.id && row.day === next.day && row.start < next.end && row.end > next.start);
+      let message = '场次已保存';
+      if (conflict) message += '，与同日其他场次时间重叠。';
+      const saved = change({...workspace,plan:replaceRecord(workspace.plan,item,next)},message);
+      if (saved && !dates(planner).includes(next.day)) {
+        planner.day = monday(next.day);
+        render();
+      }
+      return saved;
+    }, item && (() => change({...workspace,plan:workspace.plan.filter(row => row.id !== item.id)},'场次已删除')));
+}
+
+function viewSession(item) {
+  if (!item) return;
+  const store = storeOf(item.store);
+  openDialog('官网场次', `<p><strong>${html(item.title)}</strong></p>
+    <p>${html(store.name)} · ${item.day} · ${item.start}–${item.end} · ${item.minutes} 分钟</p>
+    ${item.removed ? '<p>此场次曾被归档，随后从官网课表移除。</p>' : ''}
+    <p><a href="${html(store.url)}" target="_blank" rel="noopener">官网课表</a></p>
+    ${button('用这门课排课','from-session','primary',`data-key="${html(item.store + '/' + item.id)}"`)}`);
+}
+
+function backupDialog() {
+  openDialog('数据备份', '<p>想法、推进流程和编排草稿保存在当前浏览器。导出备份后，可以在其他设备恢复。恢复会替换当前的工作区记录。</p>' +
+    button('下载 JSON 备份','get-backup') + field('选择备份文件','backup','','file','accept=".json,application/json" required'),
+    async data => {
+      const file = data.get('backup');
+      if (!file.size || file.size > 12_000_000) throw Error('请选择有效的 JSON 备份文件。');
+      let imported;
+      try { imported = JSON.parse(await file.text()); }
+      catch { throw Error('备份无法解析为 JSON。'); }
+      if (imported.version !== 1) throw Error('不支持这个备份版本。');
+      return change(validateBackup(imported),'工作区已恢复');
+    }, null, '替换并恢复');
+}
+
+function download(file, name) {
+  const url = URL.createObjectURL(file);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = name;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url),10000);
+}
+
+function useSession(seed) {
+  location.hash = 'planner';
+  editPlan(null, seed);
+}
+
+document.querySelector('#quick-idea').onclick = () => editIdea();
+document.querySelector('#backup').onclick = backupDialog;
+
+document.addEventListener('click', event => {
+  const target = event.target.closest('[data-action]');
+  if (!target || target.disabled) return;
+  const {action, value, key, day, title, minutes, source} = target.dataset;
+  const current = target.dataset.target === 'compare' ? compare : planner;
+  const navigate = () => { render(); refreshData(); };
+  switch (action) {
+    case 'retry':
+      for (const [month, entry] of months) if (entry.error) months.delete(month);
+      loadIndex();
+      break;
+    case 'shift': current.day = addDays(current.day, current.span * Number(value)); navigate(); break;
+    case 'today': current.day = monday(shanghaiDate()); navigate(); break;
+    case 'span': current.span = Number(value); navigate(); break;
+    case 'layout': compare.layout = value; render(); break;
+    case 'store':
+      if (compare.stores.includes(value)) {
+        if (compare.stores.length === 1) return toast('至少保留一家门店。');
+        compare.stores = compare.stores.filter(number => number !== value);
+      } else {
+        if (compare.stores.length === 3) return toast('最多同时选择三家门店。');
+        compare.stores.push(value);
+      }
+      render();
+      break;
+    case 'session': viewSession(activeSessions.get(key)); break;
+    case 'from-session': {
+      const item = activeSessions.get(key);
+      if (item) useSession({title:item.title,day:item.day,start:item.start,minutes:item.minutes,source:storeOf(item.store).name});
+      break;
+    }
+    case 'new-idea': editIdea(); break;
+    case 'edit-idea': editIdea(workspace.ideas.find(row => row.id === key)); break;
+    case 'flow-mode': flowMode = value; render(); break;
+    case 'new-node': editNode(null,key || null); break;
+    case 'edit-node': editNode(workspace.nodes.find(row => row.id === key)); break;
+    case 'add-plan': editPlan(null,{day}); break;
+    case 'edit-plan': editPlan(workspace.plan.find(row => row.id === key)); break;
+    case 'catalog-plan': editPlan(null,{title,minutes:Number(minutes),source}); break;
+    case 'get-backup':
+      download(new Blob([JSON.stringify({version:1,...workspace},null,2)],{type:'application/json'}), `taa-workspace-${shanghaiDate()}.json`);
+      break;
+    case 'export': {
+      const dayList = dates(planner);
+      const rows = workspace.plan.filter(row => dayList.includes(row.day)).sort(sortEvents).map(row => ({...row,minutes:duration(row)}));
+      if (rows.length) download(exportPlan(rows),`TAA-Qibao-${dayList[0]}_${dayList.at(-1)}.xlsx`);
+      break;
+    }
+  }
+});
+
+document.addEventListener('change', event => {
+  const {field: changed} = event.target.dataset;
+  if ((changed === 'compare-date' || changed === 'plan-date') && dateValid(event.target.value)) {
+    (changed === 'compare-date' ? compare : planner).day = monday(event.target.value);
+    render();
+    refreshData();
+  }
+});
+document.addEventListener('input', event => {
+  const {field: changed} = event.target.dataset;
+  if (changed === 'idea-filter') {
+    ideaFilter = event.target.value;
+    document.querySelector('#idea-results').innerHTML = ideaCards(workspace.ideas.filter(item =>
+      (item.title + '\n' + item.body).toLowerCase().includes(ideaFilter.toLowerCase())));
+  }
+  if (changed === 'catalog-filter') {
+    catalogFilter = event.target.value;
+    document.querySelector('#catalog-results').innerHTML = catalogItems();
+  }
+});
+
+document.addEventListener('dragstart', event => {
+  const target = event.target.closest('[draggable="true"]');
+  if (!target) return;
+  const {action,key,title,minutes,source} = target.dataset;
+  drag = action === 'edit-plan' ? {item:workspace.plan.find(row => row.id === key)} : {title,minutes:Number(minutes),source};
+  event.dataTransfer.setData('text/plain','TAA');
+  event.dataTransfer.effectAllowed = action === 'edit-plan' ? 'move' : 'copy';
+});
+document.addEventListener('dragover', event => {
+  const lane = event.target.closest('.lane[data-editable="true"]');
+  if (lane && drag) {
+    event.preventDefault();
+    lane.classList.add('dragover');
+  }
+});
+document.addEventListener('dragleave', event => {
+  const lane = event.target.closest('.lane[data-editable="true"]');
+  if (lane && !lane.contains(event.relatedTarget)) lane.classList.remove('dragover');
+});
+document.addEventListener('dragend', () => {
+  drag = null;
+  document.querySelectorAll('.dragover').forEach(lane => lane.classList.remove('dragover'));
+});
+document.addEventListener('drop', event => {
+  const lane = event.target.closest('.lane[data-editable="true"]');
+  if (!lane || !drag) return;
+  event.preventDefault();
+  lane.classList.remove('dragover');
+  const source = drag;
+  drag = null;
+  const bounds = lane.getBoundingClientRect();
+  const length = source.item ? duration(source.item) : source.minutes;
+  const gridStart = Number(lane.dataset.gridStart);
+  const hour = Number.parseInt(lane.closest('.calendar').style.getPropertyValue('--hour-height'),10);
+  const start = Math.min(1439 - length, gridStart + 15 * Math.round((event.clientY - bounds.top) * 4 / hour));
+  const seed = {...source,day:lane.dataset.lane,start:clock(start),end:clock(start + length)};
+  editPlan(source.item ? {...source.item,day:seed.day,start:seed.start,end:seed.end} : null,seed);
+});
+
+window.addEventListener('hashchange', () => { render(); document.querySelector('main').focus({preventScroll:true}); });
+window.addEventListener('storage', event => {
+  if (event.key !== storageKey) return;
+  try { workspace = event.newValue ? validateBackup(JSON.parse(event.newValue)) : blank(); render(); }
+  catch { toast('其他标签页发送了无法读取的工作区。'); }
+});
+render();
+loadIndex();
+if (loadProblem) toast(loadProblem);
