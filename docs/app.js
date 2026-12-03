@@ -1,4 +1,6 @@
 import { exportPlan } from './xlsx.js';
+import { drawPoster, posterBlob } from './schedule-poster.js';
+import { packZip } from './zip.js';
 
 const page = document.querySelector('#page');
 const dialog = document.querySelector('#dialog');
@@ -101,9 +103,10 @@ function fetchMonth(month) {
   if (!months.has(month)) {
     const entry = {data: null, error: false};
     months.set(month, entry);
-    getJSON(new URL(month + '.json', root)).then(data => { entry.data = data; })
+    entry.ready = getJSON(new URL(month + '.json', root)).then(data => { entry.data = data; })
       .catch(() => { entry.error = true; }).finally(render);
   }
+  return months.get(month).ready;
 }
 
 function dates(state) { return Array.from({length: state.span}, (_, offset) => addDays(state.day, offset)); }
@@ -219,9 +222,23 @@ function summarize(rows, headingText, extra = '') {
     <tbody>${[...groups].sort((a,b) => b[1].count-a[1].count || a[0].localeCompare(b[0],'zh')).map(([title, info]) => `<tr><td>${html(title)}</td><td>${info.count}</td><td>${info.minutes}</td></tr>`).join('')}</tbody></table></div>${extra}</section>`;
 }
 
+function periodStatistics(items, known) {
+  const periods = [
+    ['12 点前', items.filter(item => item.start < '12:00').length],
+    ['12–16 点', items.filter(item => item.start >= '12:00' && item.start < '16:00').length],
+    ['18 点起', items.filter(item => item.start >= '18:00').length],
+  ];
+  const lateAfternoon = items.length - periods.reduce((total, [, count]) => total + count, 0);
+  return `<ul class="period-rings" aria-label="按开课时间统计">${periods.map(([label, count]) => {
+    const angle = items.length ? count / items.length * 360 : 0;
+    return `<li><span class="period-ring" style="--fill:${angle}deg">${known ? count : '–'}</span><span>${label}</span></li>`;
+  }).join('')}</ul><small>16–18 点 ${known ? lateAfternoon + ' 场' : '—'}</small>`;
+}
+
 function calendarPage() {
   activeSessions = new Map();
-  const intro = heading('上海门店课表', '查看七宝及其他上海门店的公开场次，比较排课时段和课程组合。');
+  const intro = heading('上海门店课表', '查看七宝及其他上海门店的公开场次，比较排课时段和课程组合。',
+    index ? button('导出未来一周', 'schedule-export', 'primary') : '');
   if (!index) return intro + `<div class="panel">${empty(archiveError || '正在加载公开课表…')}${archiveError ? button('重新加载', 'retry') : ''}</div>`;
   const dayList = dates(compare);
   const all = sessionRows(dayList, compare.stores).sort(sortEvents);
@@ -238,8 +255,10 @@ function calendarPage() {
   <div class="metrics">${compare.stores.map(number => {
     const items = rows.filter(item => item.store === number);
     const known = dayList.filter(day => archived(day, number)).length;
-    const periods = [items.filter(item => item.start < '12:00').length, items.filter(item => item.start >= '12:00' && item.start < '18:00').length, items.filter(item => item.start >= '18:00').length];
-    return `<div class="metric"><p>${storeLabel(number)}</p><strong>${known ? items.length + ' 场' : '暂无数据'}</strong><small>${known ? `12 时前 ${periods[0]} · 12–18 时 ${periods[1]} · 18 时起 ${periods[2]}<br>` : ''}已归档 ${known}/${dayList.length} 天</small></div>`;
+    return `<div class="metric"><div class="metric-top"><p>${storeLabel(number)}</p>
+      ${button('导出课表', 'schedule-export', 'quiet small', `data-key="${number}" aria-label="导出${html(storeOf(number).name)}未来一周课表"`)}</div>
+      <strong>${known ? items.length + ' 场' : '暂无数据'}</strong>
+      ${periodStatistics(items, known)}<small>已归档 ${known}/${dayList.length} 天</small></div>`;
   }).join('')}</div>
   ${loading ? `<div class="panel">${empty('正在加载该时段…')}</div>` : ''}
   ${error || archiveError ? `<div class="panel">${empty('部分课表加载失败。')}${button('重试', 'retry')}</div>` : ''}
@@ -339,6 +358,7 @@ const field = (label, name, value, type = 'text', attrs = '') => `<label class="
 const textarea = (label, name, value, max) => `<label class="field">${label}<textarea name="${name}" rows="4" maxlength="${max}">${html(value)}</textarea></label>`;
 function openDialog(title, content, save, remove, confirmLabel = '保存') {
   if (dialog.open) dialog.close();
+  dialog.classList.remove('poster-dialog');
   dialog.innerHTML = `<form><h2 id="dialog-title">${title}</h2>${content}
     <div class="form-error" role="alert"></div><div class="dialog-actions">
     ${remove ? button('删除','delete','danger') : ''}${button(save ? '取消' : '关闭','close')}
@@ -444,6 +464,123 @@ function backupDialog() {
     }, null, '替换并恢复');
 }
 
+function scheduleExport(initialStore) {
+  const days = dates({day: shanghaiDate(), span: 7});
+  let selected = days[0];
+  let loading = true;
+  const archiveMonths = [...new Set(days.map(day => day.slice(0, 7)))].filter(month => index.months.includes(month));
+  const options = index.stores.map(store => `<option value="${store.id}" ${store.id === initialStore ? 'selected' : ''}>Apple ${html(store.name)}</option>`).join('');
+  openDialog('导出未来一周', `<div class="poster-toolbar"><label class="field">选择门店<select name="store">${options}</select></label>
+    <p class="status-text">${days[0]} 至 ${days.at(-1)} · 北京时间</p></div>
+    <div class="poster-days chips" role="group" aria-label="选择海报日期"></div>
+    <p class="status-text poster-status" role="status"></p>
+    <div class="poster-downloads">
+      ${button('下载当天 PNG','poster-day','secondary','disabled')}
+      ${button('下载整周 ZIP','poster-week','primary','disabled')}
+    </div>
+    <canvas class="poster-preview" role="img" hidden></canvas>`);
+  dialog.classList.add('poster-dialog');
+  const form = dialog.querySelector('form');
+  const stores = form.elements.store;
+  const datesBar = form.querySelector('.poster-days');
+  const message = form.querySelector('.poster-status');
+  const canvas = form.querySelector('canvas');
+  const dayButton = form.querySelector('[data-action="poster-day"]');
+  const weekButton = form.querySelector('[data-action="poster-week"]');
+  const error = form.querySelector('.form-error');
+  const storeDays = () => days.filter(day => archived(day, stores.value));
+  const sessionsOn = day => sessionRows([day], [stores.value]).filter(item => !item.removed).sort(sortEvents);
+  const pngName = (name, day) => `TAA-课表-${name}-${day}.png`;
+  let downloading = false;
+
+  function preview() {
+    if (!form.isConnected || !dialog.open) return;
+    const known = storeDays();
+    for (const button of datesBar.querySelectorAll('button')) {
+      button.setAttribute('aria-pressed', String(button.dataset.day === selected));
+    }
+    const available = !loading && known.includes(selected);
+    const failed = archiveMonths.some(month => months.get(month)?.error);
+    const lastSuccess = index.results[stores.value]?.lastSuccess;
+    message.textContent = loading ? '正在加载未来一周课表…' :
+      [`本周已归档 ${known.length}/7 天`, lastSuccess ? `门店最近更新 ${displayDate(lastSuccess)}` : '',
+        available ? '' : '所选日期暂无归档', failed ? '部分课表加载失败，请关闭导出窗口后重试' : ''].filter(Boolean).join(' · ');
+    canvas.hidden = !available;
+    dayButton.disabled = !available || downloading;
+    weekButton.disabled = loading || !known.length || downloading;
+    if (!available) return;
+    const rows = sessionsOn(selected);
+    const store = storeOf(stores.value);
+    drawPoster(canvas, store.name, selected, rows);
+    canvas.setAttribute('aria-label', `Apple ${store.name} ${selected}，${rows.length} 节课程` +
+      rows.map(item => `，${item.start} ${item.title} ${item.minutes} 分钟`).join(''));
+  }
+
+  datesBar.innerHTML = days.map(day => {
+    const weekday = weekdays[(new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7];
+    return `<button type="button" class="chip" data-day="${day}" aria-pressed="false">${shortDate(day)} ${weekday}</button>`;
+  }).join('');
+  datesBar.onclick = event => {
+    const choice = event.target.closest('button[data-day]');
+    if (!choice) return;
+    selected = choice.dataset.day;
+    preview();
+  };
+  stores.onchange = preview;
+  dayButton.onclick = async () => {
+    const day = selected;
+    const name = storeOf(stores.value).name;
+    downloading = true;
+    error.textContent = '';
+    dayButton.disabled = weekButton.disabled = true;
+    try {
+      download(await posterBlob(canvas), pngName(name, day));
+    } catch (exception) {
+      error.textContent = exception.message;
+    } finally {
+      downloading = false;
+      preview();
+    }
+  };
+  weekButton.onclick = async () => {
+    const name = storeOf(stores.value).name;
+    const week = storeDays().map(day => [day, sessionsOn(day)]);
+    downloading = true;
+    error.textContent = '';
+    dayButton.disabled = weekButton.disabled = true;
+    weekButton.textContent = '正在打包…';
+    const entries = [];
+    try {
+      const output = document.createElement('canvas');
+      for (const [day, rows] of week) {
+        drawPoster(output, name, day, rows);
+        const image = await posterBlob(output);
+        entries.push([pngName(name, day), new Uint8Array(await image.arrayBuffer())]);
+      }
+      download(packZip(entries), `TAA-一周课表-${name}-${days[0]}_${days.at(-1)}.zip`);
+    } catch (exception) {
+      error.textContent = exception.message;
+    } finally {
+      downloading = false;
+      weekButton.textContent = '下载整周 ZIP';
+      preview();
+    }
+  };
+
+  preview();
+  Promise.all(archiveMonths.map(month => {
+    if (months.get(month)?.error) months.delete(month);
+    return fetchMonth(month);
+  })).then(() => {
+    loading = false;
+    if (!sessionsOn(selected).length) {
+      const known = storeDays();
+      selected = known.find(day => sessionsOn(day).length) ?? known[0] ?? selected;
+    }
+    preview();
+  });
+}
+
 function download(file, name) {
   const url = URL.createObjectURL(file);
   const anchor = document.createElement('a');
@@ -486,6 +623,7 @@ document.addEventListener('click', event => {
       }
       render();
       break;
+    case 'schedule-export': scheduleExport(key ?? compare.stores[0]); break;
     case 'session': viewSession(activeSessions.get(key)); break;
     case 'from-session': {
       const item = activeSessions.get(key);
