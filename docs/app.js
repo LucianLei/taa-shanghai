@@ -11,6 +11,13 @@ const root = new URL('./data/', location.href);
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const colors = ['#5a3dcc','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
 const tints = ['#ede7ff','#ddf4ed','#ffebdc','#e3efff','#f9e2ef','#e9f4dc','#faf0d6','#ece7fa'];
+const shiftGuides = [
+  {start:'09:45',end:'18:45'},
+  {start:'11:00',end:'20:00'},
+  {start:'12:00',end:'21:00'},
+];
+const mealStartMinutes = 4 * 60;
+const mealEndMinutes = 5 * 60;
 const blank = () => ({ideas: [], nodes: [], plan: [], attendance: []});
 const shanghaiDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 const addDays = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
@@ -185,12 +192,29 @@ function overlapLayout(items) {
   return blocks;
 }
 
+function shiftLabel(shift) {
+  const start = parseTime(shift.start);
+  return `${shift.start}–${shift.end} 班次 · 可能用餐 ${clock(start + mealStartMinutes)}–${clock(start + mealEndMinutes)}`;
+}
+
+function shiftMarkers(earliest, hourHeight) {
+  return shiftGuides.map((shift, index) => {
+    const start = parseTime(shift.start);
+    const top = (start / 60 - earliest) * hourHeight;
+    const height = (parseTime(shift.end) - start) / 60 * hourHeight;
+    const label = shiftLabel(shift);
+    return `<button type="button" class="shift-marker shift-marker-${index + 1}" data-action="shift-guide" data-key="${index}"
+      style="--shift-top:${top}px;--shift-height:${height}px;--meal-top:${mealStartMinutes / 60 * hourHeight}px;--meal-bottom:${mealEndMinutes / 60 * hourHeight}px"
+      aria-label="${html(label)}" title="${html(label)}"></button>`;
+  }).join('');
+}
+
 function grid(dayList, lanes, rows, editable = false) {
-  const earliest = Math.min(10, ...rows.map(item => Math.floor(parseTime(item.start) / 60)));
+  const earliest = Math.floor(Math.min(...shiftGuides.map(shift => parseTime(shift.start)), ...rows.map(item => parseTime(item.start))) / 60);
   const latest = Math.min(24, Math.max(22, ...rows.map(item => Math.ceil((parseTime(item.start) + (item.minutes ?? duration(item))) / 60))));
   const hour = 62;
   const height = (latest - earliest) * hour;
-  const labels = Array.from({length: latest - earliest}, (_, i) => `<span style="top:${i * hour}px">${clock((earliest + i) * 60)}</span>`).join('');
+  const labels = Array.from({length: latest - earliest}, (_, i) => `<span class="time-tick" style="top:${i * hour}px">${clock((earliest + i) * 60)}</span>`).join('');
   const heads = dayList.map((day, i) => `<div class="day-head ${i > 4 ? 'weekend' : ''} ${day === shanghaiDate() ? 'today' : ''}">
     ${weekdays[i]}<b>${shortDate(day)}</b>
     ${editable ? button('＋ 排课', 'add-plan', 'quiet small', `data-day="${day}" aria-label="${shortDate(day)} 排课"`) : `<div class="lane-names">${lanes.map(n => `<span>${lanes.length > 1 ? html(storeOf(n).name) : ''}</span>`).join('')}</div>`}</div>`).join('');
@@ -206,7 +230,7 @@ function grid(dayList, lanes, rows, editable = false) {
         return `<button type="button" class="event ${item.removed ? 'removed' : ''}" style="${tone(store)};${pos}" data-action="${editable ? 'edit-plan' : 'session'}" data-store="${editable ? '' : store}" data-key="${html(key)}" draggable="${editable}" aria-label="${html(`${day} ${item.start} 至 ${item.end} ${item.title}${item.removed ? ' · 官网已下架' : ''}`)}"><time>${item.start}</time><span>${html(item.title)}</span></button>`;
       }).join('')}</div>`;
   }).join('')}</div>`).join('');
-  return `<div class="scroll" tabindex="0" role="region" aria-label="课程时间表，可横向滚动"><div class="calendar" style="--lanes:${lanes.length};--day-min:${Math.max(118, lanes.length * 82)}px;--hour-height:${hour}px;--grid-height:${height}px"><div class="corner">时间</div>${heads}<div class="time-axis">${labels}</div>${cells}</div></div>`;
+  return `<div class="scroll" tabindex="0" role="region" aria-label="课程时间表，可横向滚动"><div class="calendar" style="--lanes:${lanes.length};--day-min:${Math.max(118, lanes.length * 82)}px;--hour-height:${hour}px;--grid-height:${height}px"><div class="corner">时间</div>${heads}<div class="time-axis">${labels}<div class="shift-markers" role="group" aria-label="班次与可能用餐时段">${shiftMarkers(earliest,hour)}</div></div>${cells}</div></div>`;
 }
 
 function coverage(dayList, stores) {
@@ -892,6 +916,7 @@ document.addEventListener('click', event => {
       render();
       break;
     case 'schedule-export': scheduleExport(key ?? compare.stores[0]); break;
+    case 'shift-guide': toast(shiftLabel(shiftGuides[Number(key)])); break;
     case 'attendance-shift': setAttendanceDay(addDays(attendance.day, Number(value))); break;
     case 'attendance-period': attendance.period = value; render(); break;
     case 'attendance-edit': selectAttendance(key); break;
