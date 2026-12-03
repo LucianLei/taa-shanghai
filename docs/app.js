@@ -36,6 +36,10 @@ const parseTime = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3
 const clock = mins => [Math.floor(mins / 60), mins % 60].map(x => String(x).padStart(2, '0')).join(':');
 const duration = item => parseTime(item.end) - parseTime(item.start);
 const shortDate = date => date.slice(5).replace('-', '/');
+const weekdayOf = day => (new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7;
+const courseTitleKey = title => title.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,'');
+const isFocusedCourse = item => focusedCourse && !item.removed && item.store === focusedCourse.store &&
+  courseTitleKey(item.title) === focusedCourse.titleKey;
 const displayDate = value => value.replace('T', ' ').slice(0, 16);
 const id = () => crypto.randomUUID();
 const html = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
@@ -63,6 +67,8 @@ let flowMode = 'list';
 let ideaFilter = '';
 let catalogFilter = '';
 let activeSessions = new Map();
+let focusedCourse = null;
+let mobileCalendarDay = shanghaiDate();
 let drag = null;
 let dropPreview = null;
 let selectedCourse = null;
@@ -290,8 +296,8 @@ function grid(dayList, lanes, rows, editable = false) {
   const hour = 62;
   const height = (latest - earliest) * hour;
   const labels = Array.from({length: latest - earliest}, (_, i) => `<span class="time-tick" style="top:${i * hour}px">${clock((earliest + i) * 60)}</span>`).join('');
-  const heads = dayList.map((day, i) => `<div class="day-head ${i > 4 ? 'weekend' : ''} ${day === shanghaiDate() ? 'today' : ''}">
-    ${weekdays[i]}<b>${shortDate(day)}</b>
+  const heads = dayList.map(day => `<div class="day-head ${weekdayOf(day) > 4 ? 'weekend' : ''} ${day === shanghaiDate() ? 'today' : ''}">
+    ${weekdays[weekdayOf(day)]}<b>${shortDate(day)}</b>
     ${editable ? button('＋ 排课', 'add-plan', 'quiet small', `data-day="${day}" aria-label="${shortDate(day)} 排课"`) : `<div class="lane-names">${lanes.map(n => `<span>${lanes.length > 1 ? html(storeOf(n).name) : ''}</span>`).join('')}</div>`}</div>`).join('');
   const cells = dayList.map(day => `<div class="lanes">${lanes.map(store => {
     const events = overlapLayout(rows.filter(item => item.day === day && (editable || item.store === store)));
@@ -302,10 +308,13 @@ function grid(dayList, lanes, rows, editable = false) {
         const key = editable ? item.id : `${store}/${item.id}`;
         if (!editable) activeSessions.set(key, item);
         const pos = `--top:${(start / 60 - earliest) * hour}px;--height:${Math.max(15, Math.min((end - start) / 60 * hour, (latest - start/60) * hour))}px;--left:calc(${column / columns * 100}% + 2px);--width:calc(${100 / columns}% - 4px)`;
-        return `<button type="button" class="event ${item.removed ? 'removed' : ''}" style="${tone(store)};${pos}" data-action="${editable ? 'edit-plan' : 'session'}" data-store="${editable ? '' : store}" data-key="${html(key)}" draggable="${editable}" aria-label="${html(`${day} ${item.start} 至 ${item.end} ${item.title}${item.removed ? ' · 官网已下架' : ''}`)}"><time>${item.start}</time><span>${html(item.title)}</span></button>`;
+        const highlighted = !editable && Boolean(isFocusedCourse(item));
+        const focusClass = editable || !focusedCourse ? '' : highlighted ? ' course-focus' : ' course-muted';
+        const pressed = editable ? '' : `aria-pressed="${highlighted}"`;
+        return `<button type="button" class="event ${item.removed ? 'removed' : ''}${focusClass}" style="${tone(store)};${pos}" ${pressed} data-action="${editable ? 'edit-plan' : 'session'}" data-store="${editable ? '' : store}" data-key="${html(key)}" draggable="${editable}" aria-label="${html(`${day} ${item.start} 至 ${item.end} ${item.title}${item.removed ? ' · 官网已下架' : ''}`)}"><time>${item.start}</time><span>${html(item.title)}</span></button>`;
       }).join('')}</div>`;
   }).join('')}</div>`).join('');
-  return `<div class="scroll" tabindex="0" role="region" aria-label="课程时间表，可横向滚动"><div class="calendar" style="--lanes:${lanes.length};--day-min:${Math.max(118, lanes.length * 82)}px;--hour-height:${hour}px;--grid-height:${height}px"><div class="corner">时间</div>${heads}<div class="time-axis">${labels}<div class="shift-markers" role="group" aria-label="班次与可能用餐时段">${shiftMarkers(earliest,hour)}</div></div>${cells}</div></div>`;
+  return `<div class="scroll" tabindex="0" role="region" aria-label="课程时间表，可横向滚动" data-calendar-scroll="${dayList[0]}/${lanes.join('-')}/${editable ? 'plan' : dayList.length}"><div class="calendar" style="--days:${dayList.length};--lanes:${lanes.length};--day-min:${Math.max(118, lanes.length * 82)}px;--hour-height:${hour}px;--grid-height:${height}px"><div class="corner">时间</div>${heads}<div class="time-axis">${labels}<div class="shift-markers" role="group" aria-label="班次与可能用餐时段">${shiftMarkers(earliest,hour)}</div></div>${cells}</div></div>`;
 }
 
 function coverage(dayList, stores) {
@@ -372,6 +381,36 @@ function periodStatistics(items, known) {
   }).join('')}</ul><small>16–18 点 ${known ? lateAfternoon + ' 场' : '—'}</small>`;
 }
 
+function focusedCourseSummary(rows, dayList, loading) {
+  if (!focusedCourse) return '';
+  const matches = rows.filter(isFocusedCourse);
+  const store = focusedCourse.store;
+  const coverageDays = dayList.filter(day => archived(day,store)).length;
+  return `<section class="panel course-match-panel" aria-label="当前高亮课程">
+    <div class="panel-head"><div><h2>${html(focusedCourse.title)}</h2>
+      <p class="status-text">${storeLabel(store)} · ${shortDate(dayList[0])} 至 ${shortDate(dayList.at(-1))} ·
+        <strong>${matches.length} 场</strong>${loading ? ' · 正在加载课表' : coverageDays < dayList.length ? ` · 已归档 ${coverageDays}/${dayList.length} 天` : ''}</p></div>
+      ${button('清除高亮','course-clear','secondary small')}</div>
+      ${matches.length ? `<ul class="course-match-list" aria-label="开课时间">${matches.map(item => `<li>${button(
+        `${shortDate(item.day)} ${weekdays[weekdayOf(item.day)]} <b>${item.start}–${item.end}</b>`,
+        'session-details','secondary small',`data-key="${html(item.store+'/'+item.id)}"`)} </li>`).join('')}</ul>`
+        : empty(loading ? '正在查询该课程。' : '这个时段没有该店这门课的已归档场次。')}
+    </section>`;
+}
+
+function mobileCalendar(dayList, rows) {
+  const day = dayList.includes(mobileCalendarDay) ? mobileCalendarDay : dayList[0];
+  return `<section class="panel mobile-calendar" aria-label="按天查看课表">
+    <div class="panel-head"><h2>按天查看</h2><span class="status-text">北京时间</span></div>
+    <div class="mobile-calendar-days" data-calendar-scroll="mobile-days" role="group" aria-label="选择日期">
+      ${dayList.map(date => chip(`${weekdays[weekdayOf(date)]} <b>${shortDate(date)}</b>`,'calendar-day',day === date,
+        `data-value="${date}" aria-label="${date} ${weekdays[weekdayOf(date)]}"`)).join('')}
+    </div>
+    ${grid([day],compare.stores,rows.filter(item => item.day === day))}
+    ${coverage([day],compare.stores)}
+  </section>`;
+}
+
 function calendarPage() {
   activeSessions = new Map();
   const intro = heading('上海门店课表', '查看七宝及其他上海门店的公开场次，比较排课时段和课程组合。',
@@ -389,6 +428,8 @@ function calendarPage() {
     <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
   </section>
+  ${focusedCourseSummary(rows,dayList,loading)}
+  ${mobileCalendar(dayList,all)}
   <div class="metrics">${compare.stores.map(number => {
     const items = rows.filter(item => item.store === number);
     const known = dayList.filter(day => archived(day, number)).length;
@@ -402,11 +443,11 @@ function calendarPage() {
   ${loading ? `<div class="panel">${empty('正在加载该时段…')}</div>` : ''}
   ${error || archiveError ? `<div class="panel">${empty('部分课表加载失败。')}${button('重试', 'retry')}</div>` : ''}
   ${(!loading && !all.length) ? `<div class="panel">${empty('这个时段没有可显示的公开场次。请查看各店的归档覆盖。')}${coverage(dayList,compare.stores)}</div>` : ''}
-  ${Array.from({length: compare.span / 7}, (_, i) => {
+  <div class="desktop-calendars">${Array.from({length: compare.span / 7}, (_, i) => {
     const week = dayList.slice(i * 7, i * 7 + 7);
     const groups = compare.layout === 'stack' ? compare.stores.map(number => [number]) : [compare.stores];
     return groups.map(numbers => `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]} ${groups.length > 1 ? ' · ' + html(storeOf(numbers[0]).name) : ''}</h2><span class="status-text">${currentStatus}</span></div>${grid(week,numbers,all.filter(item => week.includes(item.day) && numbers.includes(item.store)))}${coverage(week,numbers)}</section>`).join('');
-  }).join('')}
+  }).join('')}</div>
   ${summarize(rows,'所选门店课程分布')}`;
 }
 
@@ -698,11 +739,17 @@ function render() {
     ? {value:attendanceForm.elements.count.value,
       dirty:attendanceForm.elements.count.value !== attendanceForm.elements.count.defaultValue,
       focus:attendanceForm.contains(current) ? current.name : null} : null;
+  const scrollPositions = new Map([...page.querySelectorAll('[data-calendar-scroll]')].map(element =>
+    [element.dataset.calendarScroll,element.scrollLeft]));
   workspaceControls();
   page.innerHTML = cloud && !cloudSnapshot && active !== 'calendar'
     ? `<div class="panel">${empty(html(cloudProblem || '正在读取' + workspaceLabel + '…'))}
         ${cloudProblem ? button('重新连接','cloud-retry','quiet') : ''}</div>`
     : pages[active]();
+  for (const element of page.querySelectorAll('[data-calendar-scroll]')) {
+    const saved = scrollPositions.get(element.dataset.calendarScroll);
+    if (saved !== undefined) element.scrollLeft = saved;
+  }
   if (attendanceDraft && active === 'attendance') {
     const form = page.querySelector('#attendance-entry');
     if (form?.elements.course.value === attendance.choice) {
@@ -711,7 +758,7 @@ function render() {
     }
   }
   if (action && !dialog.open) {
-    const match = [...page.querySelectorAll('[data-action]')].find(element =>
+    const match = [...page.querySelectorAll('[data-action]')].find(element => element.getClientRects().length &&
       element.dataset.action === action && element.dataset.value === value && element.dataset.key === key && element.dataset.target === current.dataset.target);
     match?.focus({preventScroll:true});
   }
@@ -989,12 +1036,17 @@ document.addEventListener('click', event => {
       break;
     case 'shift': current.day = addDays(current.day, current.span * Number(value)); navigate(); break;
     case 'today': current.day = monday(shanghaiDate()); navigate(); break;
-    case 'span': current.span = Number(value); navigate(); break;
+    case 'span':
+      current.span = Number(value);
+      if (current === compare && current.span === 7) focusedCourse = null;
+      navigate();
+      break;
     case 'layout': compare.layout = value; render(); break;
     case 'store':
       if (compare.stores.includes(value)) {
         if (compare.stores.length === 1) return toast('至少保留一家门店。');
         compare.stores = compare.stores.filter(number => number !== value);
+        if (focusedCourse?.store === value) focusedCourse = null;
       } else {
         if (compare.stores.length === 3) return toast('最多同时选择三家门店。');
         compare.stores.push(value);
@@ -1013,7 +1065,18 @@ document.addEventListener('click', event => {
       download(makeAttendanceTemplate(name, attendanceCourses(attendance.day, attendance.store)), `TAA-到课人数模板-${name}-${attendance.day}.csv`);
       break;
     }
-    case 'session': viewSession(activeSessions.get(key)); break;
+    case 'calendar-day': mobileCalendarDay = value; render(); break;
+    case 'course-clear': focusedCourse = null; render(); break;
+    case 'session-details': viewSession(activeSessions.get(key)); break;
+    case 'session': {
+      const item = activeSessions.get(key);
+      if (!item || item.removed) { viewSession(item); break; }
+      focusedCourse = {store:item.store,title:item.title,titleKey:courseTitleKey(item.title)};
+      mobileCalendarDay = item.day;
+      compare.span = 14;
+      navigate();
+      break;
+    }
     case 'from-session': {
       const item = activeSessions.get(key);
       if (item) useSession({title:item.title,day:item.day,start:item.start,minutes:item.minutes,source:storeOf(item.store).name});

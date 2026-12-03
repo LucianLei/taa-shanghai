@@ -10,6 +10,8 @@ const style = `
   main{max-width:620px;margin:auto;padding:24px;border:1px solid #e1e4ef;background:white;border-radius:16px}
   h1{margin:0 0 12px}p,li{line-height:1.55}a{color:#5439bd}form{margin:16px 0}label{display:grid;gap:6px}
   input,button{font:inherit;border-radius:8px;padding:9px 11px}input{border:1px solid #aeb0c2;width:100%;box-sizing:border-box}button{background:#5439bd;color:white;border:0;cursor:pointer;margin-top:8px}button:disabled{opacity:.5}
+  .invite-copy{display:flex;gap:8px;align-items:end}.invite-copy label{min-width:0;flex:1}.invite-copy button{white-space:nowrap;min-height:44px}
+  @media(max-width:560px){body{padding:18px 10px}main{padding:17px}input,button{min-height:44px}.entry{padding:6px 0}}
   .quiet{background:#eeebfb;color:#372887}.entry{display:flex;gap:8px;align-items:center;justify-content:space-between;flex-wrap:wrap;border-top:1px solid #e1e4ef}.entry form{margin:4px 0}.entry button{margin:0}.muted{color:#5a6177}.error{color:#a1193b}
 `;
 
@@ -21,27 +23,74 @@ export function page(title,content,script='') {
 export const loginScript = `
   const form = document.querySelector('form');
   const invite = new URLSearchParams(location.hash.slice(1)).get('join') || '';
-  if (invite) history.replaceState(null,'',location.pathname);
+  const rememberKey = 'taa-remembered-member-v1';
+  const status = document.querySelector('#login-status');
   const button = form.querySelector('button');
-  button.disabled = !invite;
-  if (!invite) {
-    document.querySelector('#login-status').textContent = '请用管理员发给你的个人邀请链接打开。';
+  if (new URLSearchParams(location.search).has('signedout')) {
+    try { localStorage.removeItem(rememberKey); } catch {}
   }
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (!invite) return;
+  if (invite || location.search) history.replaceState(null,'',location.pathname);
+  button.disabled = !invite;
+  if (!invite) status.textContent = '请用管理员发给你的个人邀请链接打开。';
+
+  async function invitationFingerprint() {
+    const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(invite));
+    return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+  }
+
+  async function enter(name,fingerprint) {
     button.disabled = true;
-    const status = document.querySelector('#login-status');
     status.textContent = '正在进入…';
     try {
       const result = await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({name:form.elements.name.value,invite})});
-      if (!result.ok) throw Error((await result.json()).error || '暂时无法进入。');
+        body:JSON.stringify({name,invite})});
+      const data = await result.json();
+      if (!result.ok) throw Error(data.error || '暂时无法进入。');
+      try {
+        if (fingerprint) localStorage.setItem(rememberKey,JSON.stringify({name:data.name || name,fingerprint}));
+      } catch {}
       location.replace('/#attendance');
     } catch (error) {
       status.textContent = error.message || '暂时无法进入，请重试。';
       button.disabled = false;
     }
+  }
+
+  const fingerprint = invite ? invitationFingerprint().catch(()=>null) : Promise.resolve(null);
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (invite && !button.disabled) await enter(form.elements.name.value,await fingerprint);
+  });
+  if (invite) fingerprint.then(value => {
+    if (!value || button.disabled || form.elements.name.value) return;
+    try {
+      const remembered = JSON.parse(localStorage.getItem(rememberKey));
+      if (remembered?.fingerprint === value && remembered.name) {
+        form.elements.name.value = remembered.name;
+        enter(remembered.name,value);
+      }
+    } catch {}
+  });
+`;
+
+export const membersScript = `
+  document.querySelector('#copy-invite')?.addEventListener('click', async () => {
+    const field = document.querySelector('#invite-link');
+    const status = document.querySelector('#copy-status');
+    try {
+      await navigator.clipboard.writeText(field.value);
+    } catch {
+      field.focus();
+      field.select();
+      field.setSelectionRange(0,field.value.length);
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      if (!copied) {
+        status.textContent = '链接已选中，可以手动复制。';
+        return;
+      }
+    }
+    status.textContent = '已复制。对方用这个链接打开网页，即可登录并访问团队工作看板。';
   });
 `;
 
@@ -62,13 +111,14 @@ export function formErrorPage(path,label) {
 export function membersPage(members,proof,invite='',message='') {
   return page('成员名单', `<h1>成员名单</h1><a href="/#attendance">返回工作区</a>
     ${message ? `<p role="status">${escape(message)}</p>` : ''}
-    ${invite ? `<label>专属邀请链接 <input readonly value="${escape(invite)}" dir="ltr" aria-label="专属邀请链接"></label>
-      <p class="muted">把这条链接单独发给对应的同事。换设备时仍可使用这条链接。</p>` : ''}
+    ${invite ? `<div class="invite-copy"><label>专属邀请链接 <input id="invite-link" readonly value="${escape(invite)}" dir="ltr" aria-label="专属邀请链接"></label>
+      <button type="button" id="copy-invite">复制链接</button></div>
+      <p id="copy-status" class="muted" role="status">把链接单独发给对应的同事，用于登录和访问团队工作看板。</p>` : ''}
     <form action="/auth/members" method="post">${formProof(proof)}<label>同事姓名<input name="name" required maxlength="80"></label>
       <button name="operation" value="add">添加并生成邀请</button></form>
     ${members.map(row=>`<div class="entry"><p><strong>${escape(row.name)}</strong> · ${row.role === 'owner' ? '管理员' : row.active ? '已启用' : '已停用'}</p>
       ${row.role === 'owner' ? '' : `<form action="/auth/members" method="post">${formProof(proof)}<input type="hidden" name="id" value="${escape(row.id)}">
         <button class="quiet" name="operation" value="rotate">生成新链接</button>
         ${row.active ? '<button class="quiet" name="operation" value="disable">停用</button>' : ''}
-      </form>`}</div>`).join('')}`);
+      </form>`}</div>`).join('')}`, invite ? '<script src="/auth/members.js" defer></script>' : '');
 }

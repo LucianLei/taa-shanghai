@@ -1,5 +1,5 @@
 import { json, workspace, privateHeaders } from './workspace.mjs';
-import { escape, headers as pageHeaders, formErrorPage, formProof, loginPage, loginScript, membersPage } from './site/auth-page.mjs';
+import { escape, headers as pageHeaders, formErrorPage, formProof, loginPage, loginScript, membersPage, membersScript } from './site/auth-page.mjs';
 
 const cookieName = '__Host-taa_session';
 const sessionSeconds = 30 * 24 * 60 * 60;
@@ -13,7 +13,7 @@ const nameOf = value => typeof value === 'string' ? value.trim().normalize('NFKC
 const sameOrigin = request => request.headers.get('Origin') === new URL(request.url).origin;
 const html = (content,status=200) => new Response(content,{status,headers:pageHeaders});
 const cookie = (token,maxAge) => `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`;
-const home = headers => new Response(null,{status:303,headers:{...privateHeaders,...headers,Location:'/#attendance'}});
+const home = headers => new Response(null,{status:303,headers:{...privateHeaders,...headers,Location:'/?signedout=1'}});
 const recognized = /^(?:\/|\/[a-z0-9-]+\.(?:js|css)|\/data\/(?:index|\d{4}-\d{2})\.json)$/;
 
 function sessionToken(request) {
@@ -43,7 +43,7 @@ async function protectedForm(request, proof) {
 async function signedIn(request, env) {
   const token = sessionToken(request);
   if (!token) return null;
-  return env.DB.prepare(`SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON s.member_id=m.id
+  return env.DB.prepare(`SELECT m.id,m.name,m.role,s.expires_at FROM sessions s JOIN members m ON s.member_id=m.id
     WHERE s.token_hash=? AND s.expires_at>? AND m.active=1 AND m.version=s.member_version`)
     .bind(await hash(token),timestamp()).first();
 }
@@ -69,7 +69,7 @@ async function login(request, env) {
   const token = key();
   await env.DB.prepare('INSERT INTO sessions(token_hash,member_id,member_version,expires_at) VALUES(?,?,?,?)')
     .bind(await hash(token),member.id,member.version,timestamp()+sessionSeconds).run();
-  return Response.json({ok:true},{headers:{...privateHeaders,'Set-Cookie':cookie(token,sessionSeconds)}});
+  return Response.json({ok:true,name:member.name},{headers:{...privateHeaders,'Set-Cookie':cookie(token,sessionSeconds)}});
 }
 
 async function members(request, env, user) {
@@ -126,9 +126,16 @@ async function appPage(request, env, url, user) {
   const body = await asset.text();
   const extras = `<span class="status-text">${escape(user.name)}</span>${user.role === 'owner' ?
     '<a class="button secondary" href="/auth/members">成员名单</a>' : ''}<form method="post" action="/auth/logout">${formProof(await sessionProof(request))}<button class="button secondary">退出</button></form>`;
+  const headers = {...privateHeaders,'Content-Type':'text/html;charset=utf-8','Referrer-Policy':'no-referrer'};
+  const now = timestamp();
+  if (user.expires_at < now + sessionSeconds - 7 * 24 * 60 * 60) {
+    const token = sessionToken(request);
+    await env.DB.prepare('UPDATE sessions SET expires_at=? WHERE token_hash=? AND expires_at>?')
+      .bind(now+sessionSeconds,await hash(token),now).run();
+    headers['Set-Cookie'] = cookie(token,sessionSeconds);
+  }
   return new Response(body.replace('</head>', '<meta name="taa-cloud-workspace" content="enabled">\n</head>')
-    .replace('<div id="workspace-controls"></div>', '<div id="workspace-controls"></div>'+extras),
-    {headers:{...privateHeaders,'Content-Type':'text/html;charset=utf-8','Referrer-Policy':'no-referrer'}});
+    .replace('<div id="workspace-controls"></div>', '<div id="workspace-controls"></div>'+extras),{headers});
 }
 
 export default {
@@ -136,8 +143,9 @@ export default {
     const url = new URL(request.url);
     try {
       if (url.pathname === '/auth/login') return await login(request,env);
-      if (url.pathname === '/auth/login.js' && request.method === 'GET') {
-        return new Response(loginScript,{headers:{...privateHeaders,'Content-Type':'text/javascript;charset=utf-8'}});
+      if (request.method === 'GET' && ['/auth/login.js','/auth/members.js'].includes(url.pathname)) {
+        return new Response(url.pathname === '/auth/login.js' ? loginScript : membersScript,
+          {headers:{...privateHeaders,'Content-Type':'text/javascript;charset=utf-8'}});
       }
       const user = await signedIn(request,env);
       if (!user) {
