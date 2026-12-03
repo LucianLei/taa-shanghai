@@ -57,3 +57,42 @@ main{margin-left:218px;min-width:0;padding:0 clamp(18px,3.2vw,44px) 36px}.masthe
 }
 .store-dot[data-store="R705"]{background:var(--qibao-gradient)}
 .chip[data-action="store"][data-value="R705"][aria-pressed="true"] .store-dot{background:#fff}
+
+.event[data-store="R705"]{
+  border-left-color:#673ed0;
+  background:linear-gradient(125deg,#e4d7ff 0%,#dcdfff 58%,#c5edf1 100%);
+  color:#25184d;
+}
+.weekly-chart{min-width:590px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;padding:0 19px 13px}
+.weekly-day{text-align:center;font-size:14px;font-weight:650}
+.weekly-day small{color:var(--muted);font-size:12px;font-weight:500}
+.weekly-bars{display:flex;gap:5px;justify-content:center;height:106px;margin:8px 0 7px;border-bottom:1px solid var(--line);padding:17px 3px 0}
+.weekly-slot{display:flex;align-items:flex-end;width:25px;max-width:31%;height:100%}
+.weekly-bar{position:relative;width:100%;height:var(--bar);min-height:2px;border-radius:4px 4px 0 0;background:color-mix(in srgb,var(--color) 65%,var(--surface))}
+.weekly-bar[data-store="R705"]{background:var(--qibao-gradient)}
+.weekly-bar.unavailable{background:var(--line)}
+.weekly-bar>span{position:absolute;bottom:100%;left:50%;transform:translateX(-50%);font-size:12px;font-weight:700;color:var(--ink);padding-bottom:2px}
+.weekly-table{min-width:590px}
+.weekly-table :is(th,td):not(:first-child){text-align:center}
+.chart-legend{font-size:14px;color:var(--muted);padding-right:8px}
+
+.sr-only{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
+.attendance-filter{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:14px}
+.attendance-entry{display:grid;grid-template-columns:minmax(200px,1fr) minmax(100px,145px) auto;align-items:end;gap:8px 12px;padding:12px 19px 16px;background:#faf9fe;border-top:1px solid var(--line)}
+.attendance-entry .field{min-width:0;margin-bottom:0}
+.attendance-entry .form-error{grid-column:1/-1;margin:0}
+.attendance-entry .form-error:empty{display:none}
+.attendance-table td:nth-child(2){white-space:normal;min-width:190px}
+.record-note{display:block;color:var(--muted);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+.attendance-totals{padding:0 19px 14px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:14px}
+.attendance-totals b{color:var(--ink);font-size:23px}
+.import-preview{max-height:48vh;border:1px solid var(--line);border-radius:8px;margin:8px 0 12px}
+.import-choice{display:block;margin-top:5px}
+.import-choice select{max-width:240px}
+.attendance-overwrite{display:inline-block;margin-bottom:10px;font-size:14px}
+.attendance-review .dialog-actions{position:static;margin:6px 0 0}
+.attendance-review h2{padding-right:0}
+@media(max-width:540px){
+  .attendance-entry{grid-template-columns:minmax(0,1fr) auto}
+  .attendance-entry label:first-child{grid-column:1/-1}
+}

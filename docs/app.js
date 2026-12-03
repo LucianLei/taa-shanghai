@@ -1,3 +1,4 @@
+import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance } from './attendance-data.js';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
 import { packZip } from './zip.js';
@@ -10,7 +11,7 @@ const root = new URL('./data/', location.href);
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const colors = ['#5a3dcc','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
 const tints = ['#ede7ff','#ddf4ed','#ffebdc','#e3efff','#f9e2ef','#e9f4dc','#faf0d6','#ece7fa'];
-const blank = () => ({ideas: [], nodes: [], plan: []});
+const blank = () => ({ideas: [], nodes: [], plan: [], attendance: []});
 const shanghaiDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 const addDays = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7));
@@ -40,6 +41,7 @@ let archiveError = '';
 const months = new Map();
 const compare = { day: monday(shanghaiDate()), span: 7, stores: ['R705', 'R678'], layout: 'side' };
 const planner = { day: monday(shanghaiDate()), span: 7 };
+const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705', period: 'week', choice: ''};
 let flowMode = 'list';
 let ideaFilter = '';
 let catalogFilter = '';
@@ -82,7 +84,15 @@ function validateBackup(data) {
       if (!current) throw Error('备份中的上级流程缺失。');
     }
   }
-  return {ideas: data.ideas, nodes: data.nodes, plan: data.plan};
+  const records = data.attendance ?? [];
+  if (!Array.isArray(records) || records.length > 25000 || !records.every(row =>
+    row && text(row.id, 100) && row.id && /^R\d+$/.test(row.store) && dateValid(row.day) &&
+    (row.start === '' || timeValid(row.start)) && text(row.title) && row.title.trim() &&
+    (row.sessionId === null || text(row.sessionId, 100) && row.sessionId) &&
+    Number.isSafeInteger(row.count) && row.count >= 0 && row.count <= 1000000 &&
+    text(row.note, 1500) && ['manual','import'].includes(row.source)) ||
+    !unique(records) || new Set(records.map(attendanceIdentity)).size !== records.length) throw Error('备份中的到课记录格式不正确。');
+  return {ideas: data.ideas, nodes: data.nodes, plan: data.plan, attendance: records};
 }
 
 async function getJSON(url) {
@@ -113,7 +123,7 @@ function dates(state) { return Array.from({length: state.span}, (_, offset) => a
 
 function refreshData() {
   if (!index) return;
-  const listed = dates(compare).map(day => day.slice(0, 7));
+  const listed = [...dates(compare), attendance.day].map(day => day.slice(0, 7));
   const currentMonth = shanghaiDate().slice(0, 7);
   listed.push(currentMonth, addDays(shanghaiDate(), 14).slice(0, 7));
   for (const month of new Set(listed)) if (index.months.includes(month)) fetchMonth(month);
@@ -190,7 +200,7 @@ function grid(dayList, lanes, rows, editable = false) {
         const key = editable ? item.id : `${store}/${item.id}`;
         if (!editable) activeSessions.set(key, item);
         const pos = `--top:${(start / 60 - earliest) * hour}px;--height:${Math.max(15, Math.min((end - start) / 60 * hour, (latest - start/60) * hour))}px;--left:calc(${column / columns * 100}% + 2px);--width:calc(${100 / columns}% - 4px)`;
-        return `<button type="button" class="event ${item.removed ? 'removed' : ''}" style="${tone(store)};${pos}" data-action="${editable ? 'edit-plan' : 'session'}" data-key="${html(key)}" draggable="${editable}" aria-label="${html(`${day} ${item.start} 至 ${item.end} ${item.title}${item.removed ? ' · 官网已下架' : ''}`)}"><time>${item.start}</time><span>${html(item.title)}</span></button>`;
+        return `<button type="button" class="event ${item.removed ? 'removed' : ''}" style="${tone(store)};${pos}" data-action="${editable ? 'edit-plan' : 'session'}" data-store="${editable ? '' : store}" data-key="${html(key)}" draggable="${editable}" aria-label="${html(`${day} ${item.start} 至 ${item.end} ${item.title}${item.removed ? ' · 官网已下架' : ''}`)}"><time>${item.start}</time><span>${html(item.title)}</span></button>`;
       }).join('')}</div>`;
   }).join('')}</div>`).join('');
   return `<div class="scroll" tabindex="0" role="region" aria-label="课程时间表，可横向滚动"><div class="calendar" style="--lanes:${lanes.length};--day-min:${Math.max(118, lanes.length * 82)}px;--hour-height:${hour}px;--grid-height:${height}px"><div class="corner">时间</div>${heads}<div class="time-axis">${labels}</div>${cells}</div></div>`;
@@ -220,6 +230,36 @@ function summarize(rows, headingText, extra = '') {
   return `<section class="panel"><div class="panel-head"><h2>${headingText}</h2><span class="status-text">${rows.length} 场 · ${[...groups.values()].reduce((sum,x) => sum + x.minutes,0)} 分钟</span></div>
     <div class="scroll" tabindex="0" role="region" aria-label="${headingText}"><table class="table"><thead><tr><th scope="col">课程</th><th scope="col">场次</th><th scope="col">总时长（分钟）</th></tr></thead>
     <tbody>${[...groups].sort((a,b) => b[1].count-a[1].count || a[0].localeCompare(b[0],'zh')).map(([title, info]) => `<tr><td>${html(title)}</td><td>${info.count}</td><td>${info.minutes}</td></tr>`).join('')}</tbody></table></div>${extra}</section>`;
+}
+
+function weeklyCourseChart(week, stores, sessions) {
+  const totals = new Map(week.map(day => [day, new Map(stores.map(store => [
+    store, archived(day, store) ? 0 : null,
+  ]))]));
+  for (const session of sessions) {
+    const counts = totals.get(session.day);
+    if (counts) counts.set(session.store, (counts.get(session.store) ?? 0) + 1);
+  }
+  const highest = Math.max(1, ...[...totals.values()].flatMap(counts => [...counts.values()]));
+  const bars = week.map((day, i) => `<div class="weekly-day"><div class="weekly-bars">
+    ${stores.map(store => {
+      const count = totals.get(day).get(store);
+      return `<div class="weekly-slot" title="${html(storeOf(store).name)} · ${count === null ? '未归档' : count + ' 场'}">
+        <span class="weekly-bar ${count === null ? 'unavailable' : ''}" data-store="${store}"
+          style="${tone(store)};--bar:${(count ?? 0) / highest * 100}%"><span>${count ?? '—'}</span></span>
+      </div>`;
+    }).join('')}</div><span>${weekdays[i]} <small>${shortDate(day)}</small></span></div>`).join('');
+  return `<section class="panel"><div class="panel-head"><div><h2>每日排课场次</h2><p class="status-text">${week[0]} 至 ${week[6]} · — 表示未归档</p></div>
+    <div class="chips" aria-label="门店图例">${stores.map(store => `<span class="chart-legend">${storeLabel(store)}</span>`).join('')}</div></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="每日排课场次图和表格，可横向滚动">
+      <div class="weekly-chart" aria-hidden="true">${bars}</div>
+      <table class="table weekly-table"><thead><tr><th scope="col">门店</th>${weekdays.map(day => `<th scope="col">${day}</th>`).join('')}<th scope="col">合计</th></tr></thead>
+      <tbody>${stores.map(store => {
+        const values = week.map(day => totals.get(day).get(store));
+        return `<tr><th scope="row">${storeLabel(store)}</th>${values.map(count => `<td>${count ?? '—'}</td>`).join('')}
+          <td>${values.some(count => count !== null) ? values.reduce((sum,count) => sum + (count ?? 0),0) : '—'}</td></tr>`;
+      }).join('')}</tbody></table>
+    </div></section>`;
 }
 
 function periodStatistics(items, known) {
@@ -260,6 +300,8 @@ function calendarPage() {
       <strong>${known ? items.length + ' 场' : '暂无数据'}</strong>
       ${periodStatistics(items, known)}<small>已归档 ${known}/${dayList.length} 天</small></div>`;
   }).join('')}</div>
+  ${Array.from({length: compare.span / 7}, (_, i) =>
+    weeklyCourseChart(dayList.slice(i * 7, i * 7 + 7), compare.stores, rows)).join('')}
   ${loading ? `<div class="panel">${empty('正在加载该时段…')}</div>` : ''}
   ${error || archiveError ? `<div class="panel">${empty('部分课表加载失败。')}${button('重试', 'retry')}</div>` : ''}
   ${(!loading && !all.length) ? `<div class="panel">${empty('这个时段没有可显示的公开场次。请查看各店的归档覆盖。')}${coverage(dayList,compare.stores)}</div>` : ''}
@@ -269,6 +311,213 @@ function calendarPage() {
     return groups.map(numbers => `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]} ${groups.length > 1 ? ' · ' + html(storeOf(numbers[0]).name) : ''}</h2><span class="status-text">${currentStatus}</span></div>${grid(week,numbers,all.filter(item => week.includes(item.day) && numbers.includes(item.store)))}${coverage(week,numbers)}</section>`).join('');
   }).join('')}
   ${summarize(rows,'所选门店课程分布')}`;
+}
+
+function attendanceCourses(day, store, includeRemoved = false) {
+  return sessionRows([day], [store]).filter(row => includeRemoved || !row.removed).sort(sortEvents);
+}
+
+function setAttendanceDay(day) {
+  attendance.day = day;
+  attendance.choice = '';
+  render();
+  refreshData();
+}
+
+function linkedRecord(records, row) {
+  const identity = attendanceIdentity(row);
+  const historical = attendanceIdentity({...row, sessionId:null});
+  return records.find(record => attendanceIdentity(record) === identity) ??
+    records.find(record => (!row.sessionId || !record.sessionId) &&
+      attendanceIdentity({...record, sessionId:null}) === historical);
+}
+
+function dailyAttendanceRows() {
+  const {day,store} = attendance;
+  const saved = workspace.attendance.filter(row => row.day === day && row.store === store);
+  const shown = new Set();
+  const rows = attendanceCourses(day,store,true).flatMap(course => {
+    const record = linkedRecord(saved.filter(row => !shown.has(row.id)), {...course, sessionId:course.id});
+    if (course.removed && !record) return [];
+    if (record) shown.add(record.id);
+    return [{...course, sessionId:course.id, key:'session-'+course.id, record}];
+  });
+  for (const record of saved) {
+    if (!shown.has(record.id)) rows.push({...record, key:'record-'+record.id, record});
+  }
+  return rows.sort((a,b) => (a.start || '99:99').localeCompare(b.start || '99:99') || a.title.localeCompare(b.title,'zh'));
+}
+
+function attendanceSummary() {
+  const {day,store,period} = attendance;
+  const from = monday(day);
+  const end = addDays(from,7);
+  const records = workspace.attendance.filter(row => row.store === store && (
+    period === 'all' || (period === 'month' ? row.day.slice(0,7) === day.slice(0,7) : row.day >= from && row.day < end)));
+  const courses = new Map();
+  let total = 0;
+  for (const row of records) {
+    const stats = courses.get(row.title) ?? {count:0,total:0};
+    stats.count++;
+    stats.total += row.count;
+    total += row.count;
+    courses.set(row.title,stats);
+  }
+  const range = period === 'all' ? '全部日期' : period === 'month' ? day.slice(0,7) : `${from} 至 ${addDays(end,-1)}`;
+  return `<section class="panel"><div class="panel-head"><div><h2>到课人数汇总</h2><p class="status-text">${range}</p></div>
+    <div class="chips">${[['week','本周'],['month','本月'],['all','全部']].map(([value,label]) =>
+      chip(label,'attendance-period',period === value,`data-value="${value}"`)).join('')}</div></div>
+    ${records.length ? `<div class="attendance-totals"><b>${total} 人次</b><span>${records.length} 场已记录 · 场均 ${(total/records.length).toFixed(1)} 人</span></div>
+    <div class="scroll" tabindex="0" role="region" aria-label="各课程到课人数统计"><table class="table"><thead><tr>
+    <th scope="col">课程</th><th scope="col">已记录场次</th><th scope="col">到课人次</th><th scope="col">场均</th></tr></thead>
+    <tbody>${[...courses].sort((a,b) => b[1].total - a[1].total).map(([title, stats]) => `<tr><td>${html(title)}</td>
+      <td>${stats.count}</td><td>${stats.total}</td><td>${(stats.total/stats.count).toFixed(1)}</td></tr>`).join('')}</tbody></table></div>` :
+    empty('这个时段暂无到课记录。')}`
+    + '</section>';
+}
+
+function attendancePage() {
+  const {day,store,choice} = attendance;
+  const intro = heading('课程统计','选中当天的课程，记录到课人数。',`<div class="chips">
+    ${button('下载 CSV 模板','attendance-template')}${button('导入历史记录','attendance-import','primary')}</div>`);
+  const rows = dailyAttendanceRows();
+  const selected = rows.find(row => row.key === choice);
+  const month = day.slice(0,7);
+  const choices = index?.stores ?? [{id:'R705',name:'七宝'}];
+  const loadMessage = archiveError || (index?.months.includes(month) && !months.get(month)?.data ?
+    months.get(month)?.error ? '课表加载失败，可以重试或手动补录。' : '正在加载当日课表…' :
+    index && archived(day,store) ? '当天暂无可选公开场次。' : '当天暂无课表归档，可以手动补录。');
+  return intro + `<section class="panel"><div class="panel-head"><h2>每日到课记录</h2><div class="controls">
+    <label class="attendance-filter">门店
+    <select class="date-control" data-field="attendance-store">${choices.map(item => `<option value="${item.id}" ${item.id === store ? 'selected' : ''}>${html(item.name)}</option>`).join('')}</select></label>
+    ${button('‹','attendance-shift','secondary small','aria-label="前一天" data-value="-1"')}
+    <input type="date" class="date-control" aria-label="到课记录日期" value="${day}" data-field="attendance-date">
+    ${button('›','attendance-shift','secondary small','aria-label="后一天" data-value="1"')}
+    ${button('补录课程','attendance-manual','secondary small')}</div></div>
+    ${rows.length ? `<form id="attendance-entry" class="attendance-entry" data-day="${day}" data-store="${store}">
+      <label class="field">课程<select name="course" data-field="attendance-course" required>
+      <option value="">选择当天的一节课</option>${rows.map(row => `<option value="${html(row.key)}" ${row.key === choice ? 'selected' : ''}>${row.start || '时间未填'} · ${html(row.title)}</option>`).join('')}</select></label>
+      ${field('实际到课人数','count',selected?.record?.count,'number','required min="0" max="1000000" step="1" inputmode="numeric"')}
+      <button type="submit" class="button" ${selected ? '' : 'disabled'}>保存人数</button>
+      <p class="form-error" role="alert"></p>
+    </form>
+    <div class="scroll" tabindex="0" role="region" aria-label="当天课程和到课人数"><table class="table attendance-table">
+    <thead><tr><th scope="col">开始</th><th scope="col">课程</th><th scope="col">到课人数</th><th scope="col">标注</th><th scope="col">操作</th></tr></thead>
+    <tbody>${rows.map(row => `<tr><td>${row.start || '—'}</td><td>${html(row.title)}${row.record?.note ? `<small class="record-note">${html(row.record.note)}</small>` : ''}</td>
+      <td>${row.record?.count ?? '—'}</td><td>${row.record ?
+        (row.record.source === 'import' ? row.record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : row.record.sessionId ? '已登记' : '手动补录') : '待填写'}</td>
+      <td>${button(row.record ? '修改' : '填写','attendance-edit','quiet small',`data-key="${html(row.key)}" aria-label="${html((row.record ? '修改 ' : '填写 ') + row.title + ' ' + row.start)}"`)}</td></tr>`).join('')}</tbody>
+    </table></div>` : empty(loadMessage) + (archiveError || months.get(month)?.error ? button('重新加载课表','retry','quiet') : '')}</section>${attendanceSummary()}`;
+}
+
+function updateAttendanceForm(key) {
+  attendance.choice = key;
+  const form = page.querySelector('#attendance-entry');
+  if (!form) return;
+  const value = dailyAttendanceRows().find(row => row.key === key)?.record?.count ?? '';
+  form.elements.count.defaultValue = value;
+  form.elements.count.value = value;
+  form.querySelector('button[type="submit"]').disabled = !key;
+  form.querySelector('.form-error').textContent = '';
+}
+
+function selectAttendance(key) {
+  const form = page.querySelector('#attendance-entry');
+  if (!form) return;
+  form.elements.course.value = key;
+  updateAttendanceForm(key);
+  form.elements.count.focus();
+}
+
+function saveAttendance(row, count) {
+  const record = {...row, count, id:row.id ?? id()};
+  const existing = linkedRecord(workspace.attendance,record);
+  if (existing) record.id = existing.id;
+  return change({...workspace,attendance:replaceRecord(workspace.attendance,existing,record)},'到课人数已保存');
+}
+
+function manualAttendance() {
+  const {day,store} = attendance;
+  openDialog('补录课程', `<p class="status-text">${html(storeOf(store).name)} · ${day}</p>` +
+    field('课程名称','title','','text','required maxlength="300"') +
+    field('开始时间（可留空）','start','','time') +
+    field('实际到课人数','count','','number','required min="0" max="1000000" step="1" inputmode="numeric"') +
+    textarea('备注','note','',1500), data => {
+      const draft = {day,store,title:required(data,'title','请填写课程名称。'),start:data.get('start'),
+        note:data.get('note').trim(),sessionId:null,source:'manual'};
+      const count = attendanceCount(data.get('count'));
+      if (count === null) throw Error('请输入非负整数。');
+      const match = matchAttendance(draft,attendanceCourses(day,store));
+      if (match.mode !== 'historical') throw Error('这门课已在公开课表中，请回到当日列表选择具体场次。');
+      return saveAttendance(draft,count);
+    });
+}
+
+function importAttendance() {
+  const intro = '<p>上传 CSV，或从 Numbers 复制带表头的单元格。至少需要日期、课程、人数三列。门店留空时使用当前门店。同一天有同名课程时，填写开始时间可以提高匹配准确度。</p>';
+  openDialog('导入历史记录', intro +
+    field('选择 CSV 或 TSV 文件','file','','file','accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values"') +
+    textarea('或粘贴表格','paste','',1000000), async data => {
+      const file = data.get('file');
+      if (file?.size > 3000000) throw Error('文件太大，请拆分后导入。');
+      const source = file?.size ? await file.text() : data.get('paste');
+      const stores = index?.stores ?? [{id:'R705',name:'七宝'}];
+      const parsed = parseAttendance(source,stores,attendance.store);
+      const listed = [...new Set(parsed.filter(row => !row.problem).map(row => row.day.slice(0,7)))];
+      await Promise.all(listed.filter(month => index?.months.includes(month)).map(month => {
+        if (months.get(month)?.error) months.delete(month);
+        return fetchMonth(month);
+      }));
+      if (dialog.open && dialog.querySelector('[name="paste"]') === formPaste) reviewAttendance(parsed);
+      return false;
+    }, null, '识别并预览');
+  const formPaste = dialog.querySelector('[name="paste"]');
+}
+
+function reviewAttendance(parsed) {
+  const items = parsed.map(row => ({row, match:row.problem ? null :
+    matchAttendance(row,attendanceCourses(row.day,row.store,true))}));
+  const rows = items.map(({row,match}, i) => {
+    const state = !match ? row.problem : match.mode === 'matched' ? '已匹配 · ' + match.options[0].start :
+      match.mode === 'choose' ? '同名多场 · 请选择' :
+      archived(row.day,row.store) ? '未匹配 · 按历史补录' : '无可用归档 · 按历史补录';
+    const picker = match && match.mode !== 'matched' ? `<label class="import-choice"><span class="sr-only">第 ${row.line} 行匹配场次</span>
+      <select class="date-control" name="match-${i}">
+        ${match.mode === 'choose' ? '<option value="" selected>请选择场次</option>' : ''}
+        <option value="historical">按历史补录</option>
+        ${match.options.map(session => `<option value="${html(session.id)}">${session.start} · ${html(session.title)}</option>`).join('')}
+      </select></label>` : '';
+    return `<tr><td>${row.line}</td><td>${html(row.day || '—')}<br>${html(row.store ? storeOf(row.store).name : '—')}</td>
+      <td>${html(row.title)}${row.start ? `<small class="record-note">${row.start}</small>` : ''}</td>
+      <td>${row.count ?? '—'}</td><td>${html(state)}${picker}</td></tr>`;
+  });
+  openDialog('核对导入结果', `<p>确认后保存已匹配和历史补录的行。异常行或尚未选择场次的行会跳过。</p>
+    <div class="scroll import-preview" tabindex="0" role="region" aria-label="导入匹配结果"><table class="table attendance-table">
+    <thead><tr><th>行</th><th>日期与门店</th><th>课程</th><th>人数</th><th>匹配状态</th></tr></thead>
+    <tbody>${rows.join('')}</tbody></table></div>
+    <label class="attendance-overwrite"><input type="checkbox" name="overwrite"> 覆盖已有场次的人数和备注</label>`, data => {
+      const next = [...workspace.attendance];
+      const seen = new Set();
+      let saved = 0;
+      let skipped = 0;
+      for (const [i,{row,match}] of items.entries()) {
+        const selected = data.get('match-'+i);
+        if (!match || (match.mode === 'choose' && !selected)) { skipped++; continue; }
+        const course = match.mode === 'matched' ? match.options[0] : match.options.find(item => item.id === selected);
+        const record = {store:row.store,day:row.day,start:course?.start ?? row.start,title:course?.title ?? row.title,
+          sessionId:course?.id ?? null,count:row.count,note:row.note,source:'import'};
+        const existing = linkedRecord(next,record);
+        if (existing && (!data.has('overwrite') || seen.has(existing.id))) { skipped++; continue; }
+        record.id = existing?.id ?? id();
+        seen.add(record.id);
+        if (existing) next[next.indexOf(existing)] = record;
+        else next.push(record);
+        saved++;
+      }
+      if (!saved) throw Error('没有可保存的记录。请核对匹配状态或检查是否已登记。');
+      return change({...workspace,attendance:next},`已导入 ${saved} 条，跳过 ${skipped} 条。`);
+    }, null, '确认导入');
+  dialog.classList.add('poster-dialog','attendance-review');
 }
 
 function ideasPage() {
@@ -334,7 +583,7 @@ function plannerPage() {
     ${rows.length ? `<section class="panel"><div class="panel-head"><h2>场次明细</h2></div><div class="scroll" tabindex="0"><table class="table"><thead><tr><th>课程</th><th>日期</th><th>时间</th><th>时长</th><th>操作</th></tr></thead><tbody>${rows.map(item => `<tr><td>${html(item.title)}</td><td>${item.day}</td><td>${item.start}–${item.end}</td><td>${duration(item)} 分钟</td><td>${button('编辑','edit-plan','secondary small',`data-key="${html(item.id)}" aria-label="${html('编辑 ' + item.title)}"`)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
 }
 
-const pages = {calendar: calendarPage, ideas: ideasPage, roadmap: roadmapPage, planner: plannerPage};
+const pages = {calendar: calendarPage, attendance: attendancePage, ideas: ideasPage, roadmap: roadmapPage, planner: plannerPage};
 function render() {
   const name = location.hash.slice(1);
   const active = Object.hasOwn(pages,name) ? name : 'calendar';
@@ -346,7 +595,20 @@ function render() {
   const action = current?.dataset.action;
   const value = current?.dataset.value;
   const key = current?.dataset.key;
+  const attendanceForm = page.querySelector('#attendance-entry');
+  const attendanceDraft = attendanceForm && attendanceForm.dataset.day === attendance.day &&
+    attendanceForm.dataset.store === attendance.store && attendanceForm.elements.course.value === attendance.choice
+    ? {value:attendanceForm.elements.count.value,
+      dirty:attendanceForm.elements.count.value !== attendanceForm.elements.count.defaultValue,
+      focus:attendanceForm.contains(current) ? current.name : null} : null;
   page.innerHTML = pages[active]();
+  if (attendanceDraft && active === 'attendance') {
+    const form = page.querySelector('#attendance-entry');
+    if (form?.elements.course.value === attendance.choice) {
+      if (attendanceDraft.dirty) form.elements.count.value = attendanceDraft.value;
+      if (attendanceDraft.focus) form.elements[attendanceDraft.focus]?.focus({preventScroll:true});
+    }
+  }
   if (action && !dialog.open) {
     const match = [...page.querySelectorAll('[data-action]')].find(element =>
       element.dataset.action === action && element.dataset.value === value && element.dataset.key === key && element.dataset.target === current.dataset.target);
@@ -358,7 +620,7 @@ const field = (label, name, value, type = 'text', attrs = '') => `<label class="
 const textarea = (label, name, value, max) => `<label class="field">${label}<textarea name="${name}" rows="4" maxlength="${max}">${html(value)}</textarea></label>`;
 function openDialog(title, content, save, remove, confirmLabel = '保存') {
   if (dialog.open) dialog.close();
-  dialog.classList.remove('poster-dialog');
+  dialog.classList.remove('poster-dialog','attendance-review');
   dialog.innerHTML = `<form><h2 id="dialog-title">${title}</h2>${content}
     <div class="form-error" role="alert"></div><div class="dialog-actions">
     ${remove ? button('删除','delete','danger') : ''}${button(save ? '取消' : '关闭','close')}
@@ -451,7 +713,7 @@ function viewSession(item) {
 }
 
 function backupDialog() {
-  openDialog('数据备份', '<p>想法、推进流程和编排草稿保存在当前浏览器。导出备份后，可以在其他设备恢复。恢复会替换当前的工作区记录。</p>' +
+  openDialog('数据备份', '<p>想法、推进流程和编排草稿保存在当前浏览器。导出备份后，可以在其他设备恢复。到课人数也会包含在备份里。恢复会替换当前的工作区记录。</p>' +
     button('下载 JSON 备份','get-backup') + field('选择备份文件','backup','','file','accept=".json,application/json" required'),
     async data => {
       const file = data.get('backup');
@@ -624,6 +886,16 @@ document.addEventListener('click', event => {
       render();
       break;
     case 'schedule-export': scheduleExport(key ?? compare.stores[0]); break;
+    case 'attendance-shift': setAttendanceDay(addDays(attendance.day, Number(value))); break;
+    case 'attendance-period': attendance.period = value; render(); break;
+    case 'attendance-edit': selectAttendance(key); break;
+    case 'attendance-manual': manualAttendance(); break;
+    case 'attendance-import': importAttendance(); break;
+    case 'attendance-template': {
+      const name = storeOf(attendance.store).name;
+      download(makeAttendanceTemplate(name, attendanceCourses(attendance.day, attendance.store)), `TAA-到课人数模板-${name}-${attendance.day}.csv`);
+      break;
+    }
     case 'session': viewSession(activeSessions.get(key)); break;
     case 'from-session': {
       const item = activeSessions.get(key);
@@ -650,8 +922,29 @@ document.addEventListener('click', event => {
   }
 });
 
+document.addEventListener('submit', event => {
+  if (event.target.id !== 'attendance-entry') return;
+  event.preventDefault();
+  const form = event.target;
+  const row = dailyAttendanceRows().find(item => item.key === form.elements.course.value);
+  const count = attendanceCount(form.elements.count.value);
+  if (!row || count === null) {
+    form.querySelector('.form-error').textContent = '请选择课程并填写非负整数。';
+    return;
+  }
+  saveAttendance({store:attendance.store,day:attendance.day,title:row.title,start:row.start,sessionId:row.sessionId,
+    note:row.record?.note ?? '',source:row.record?.source ?? 'manual'}, count);
+});
+
 document.addEventListener('change', event => {
   const {field: changed} = event.target.dataset;
+  if (changed === 'attendance-date' && dateValid(event.target.value)) setAttendanceDay(event.target.value);
+  if (changed === 'attendance-store') {
+    attendance.store = event.target.value;
+    attendance.choice = '';
+    render();
+  }
+  if (changed === 'attendance-course') updateAttendanceForm(event.target.value);
   if ((changed === 'compare-date' || changed === 'plan-date') && dateValid(event.target.value)) {
     (changed === 'compare-date' ? compare : planner).day = monday(event.target.value);
     render();
