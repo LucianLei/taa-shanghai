@@ -1,3 +1,4 @@
+import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js';
 import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance } from './attendance-data.js';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
@@ -7,6 +8,15 @@ const page = document.querySelector('#page');
 const dialog = document.querySelector('#dialog');
 const status = document.querySelector('#notice');
 const storageKey = 'taa-shanghai-workspace-v1';
+const sharedWorkspaceUrl = 'https://taa-shanghai-team.lucianlei.chatgpt.site/';
+const cloudEnabled = document.querySelector('meta[name="taa-cloud-workspace"]') !== null;
+const cloudScope = new URLSearchParams(location.search).get('scope') === 'personal' ? 'personal' : 'team';
+const cloud = cloudEnabled ? createCloudWorkspace(cloudScope, validateBackup) : null;
+let cloudSnapshot;
+let cloudReading = false;
+let cloudWriting = false;
+let cloudProblem = '';
+const workspaceLabel = cloudScope === 'personal' ? '个人工作区' : '团队工作区';
 const root = new URL('./data/', location.href);
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const colors = ['#5a3dcc','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
@@ -41,7 +51,7 @@ let workspace = blank();
 let loadProblem = '';
 try {
   const previous = localStorage.getItem(storageKey);
-  if (previous) workspace = validateBackup(JSON.parse(previous));
+  if (!cloud && previous) workspace = validateBackup(JSON.parse(previous));
 } catch { loadProblem = '无法读取本机工作区。可以通过「数据备份」恢复此前导出的文件。'; }
 let index;
 let archiveError = '';
@@ -66,6 +76,7 @@ function toast(message) {
 }
 
 function change(next, message) {
+  if (cloud) return saveCloud(next,message);
   try {
     localStorage.setItem(storageKey, JSON.stringify(next));
     workspace = next;
@@ -76,6 +87,70 @@ function change(next, message) {
   } catch {
     toast('浏览器无法保存，工作区没有被覆盖。');
     return false;
+  }
+}
+
+function workspaceControls() {
+  const controls = document.querySelector('#workspace-controls');
+  if (!cloud) {
+    controls.innerHTML = `<a class="button secondary" href="${sharedWorkspaceUrl}#attendance" target="_blank" rel="noopener">云端工作区</a>`;
+    return;
+  }
+  const switchScope = cloudScope === 'personal' ? 'team' : 'personal';
+  const switchLabel = cloudScope === 'personal' ? '团队工作区' : '个人工作区';
+  const switchUrl = `?scope=${switchScope}${location.hash}`;
+  const label = cloudWriting ? '正在保存…' : cloudProblem ? '同步暂不可用' : cloudSnapshot ? '云端同步已连接' : '正在连接云端…';
+  controls.innerHTML = `<span class="workspace-status" role="status">${workspaceLabel} · ${label}</span>
+    <a class="button secondary" href="${html(switchUrl)}">${switchLabel}</a>`;
+}
+
+async function readCloud(quiet = false) {
+  if (cloudReading || cloudWriting) return;
+  cloudReading = true;
+  try {
+    const next = await cloud.read();
+    if (cloudWriting || (cloudSnapshot && next.revision < cloudSnapshot.revision) || (quiet && dialog.open)) return;
+    const changed = cloudSnapshot?.revision !== next.revision;
+    cloudSnapshot = next;
+    cloudProblem = '';
+    if (changed) {
+      workspace = next.workspace;
+      render();
+    }
+  } catch (error) {
+    cloudProblem = error.message;
+    if (!cloudSnapshot) render();
+  } finally {
+    cloudReading = false;
+    workspaceControls();
+  }
+}
+
+async function saveCloud(next, message) {
+  if (cloudWriting || !cloudSnapshot) {
+    toast(cloudWriting ? '上一条记录还在保存，请稍后再试。' : '云端工作区还未连接。');
+    return false;
+  }
+  cloudWriting = true;
+  workspaceControls();
+  try {
+    cloudSnapshot = await cloud.save(cloudSnapshot,next);
+    workspace = cloudSnapshot.workspace;
+    cloudProblem = '';
+    render();
+    toast(message);
+    return true;
+  } catch (error) {
+    if (error instanceof WorkspaceConflict) {
+      if (dialog.open) dialog.close();
+      cloudWriting = false;
+      await readCloud();
+    } else cloudProblem = error.message;
+    toast(error.message || '暂未保存，请稍后重试。');
+    return false;
+  } finally {
+    cloudWriting = false;
+    workspaceControls();
   }
 }
 
@@ -623,7 +698,11 @@ function render() {
     ? {value:attendanceForm.elements.count.value,
       dirty:attendanceForm.elements.count.value !== attendanceForm.elements.count.defaultValue,
       focus:attendanceForm.contains(current) ? current.name : null} : null;
-  page.innerHTML = pages[active]();
+  workspaceControls();
+  page.innerHTML = cloud && !cloudSnapshot && active !== 'calendar'
+    ? `<div class="panel">${empty(html(cloudProblem || '正在读取' + workspaceLabel + '…'))}
+        ${cloudProblem ? button('重新连接','cloud-retry','quiet') : ''}</div>`
+    : pages[active]();
   if (attendanceDraft && active === 'attendance') {
     const form = page.querySelector('#attendance-entry');
     if (form?.elements.course.value === attendance.choice) {
@@ -698,12 +777,12 @@ function editNode(item, parent = null) {
     item && !hasChildren && (() => change({...workspace,nodes:workspace.nodes.filter(row => row.id !== item.id)},'事项已删除')));
 }
 
-function savePlan(next, item, action = item ? '已更新场次' : '已排课') {
+async function savePlan(next, item, action = item ? '已更新场次' : '已排课') {
   if (!dateValid(next.day) || !timeValid(next.start) || !timeValid(next.end)) throw Error('请填写有效的日期和时间。');
   if (duration(next) <= 0) throw Error('结束时间必须晚于开始时间。');
   const conflict = workspace.plan.some(row => row.id !== next.id && row.day === next.day && row.start < next.end && row.end > next.start);
   const summary = `${action} · ${shortDate(next.day)} ${next.start}–${next.end}`;
-  const saved = change({...workspace,plan:replaceRecord(workspace.plan,item,next)}, conflict ? summary + ' · 与其他场次重叠' : summary);
+  const saved = await change({...workspace,plan:replaceRecord(workspace.plan,item,next)}, conflict ? summary + ' · 与其他场次重叠' : summary);
   if (saved && !dates(planner).includes(next.day)) {
     planner.day = monday(next.day);
     render();
@@ -738,7 +817,11 @@ function viewSession(item) {
 }
 
 function backupDialog() {
-  openDialog('数据备份', '<p>想法、推进流程和编排草稿保存在当前浏览器。导出备份后，可以在其他设备恢复。到课人数也会包含在备份里。恢复会替换当前的工作区记录。</p>' +
+  if (cloud && !cloudSnapshot) return toast('请等云端工作区连接后再备份。');
+  const guidance = cloud
+    ? `这份备份包含${workspaceLabel}的到课记录、想法、推进流程和排课草稿。导入会合并到${workspaceLabel}。遇到同一条记录的不同版本时，导入会暂停。`
+    : '导出备份包含当前浏览器中的到课人数、想法、推进流程和排课草稿。可在其他设备恢复，也可以导入到云端个人或团队工作区。在当前浏览器恢复会替换已有记录。';
+  openDialog('数据备份', `<p>${guidance}</p>` +
     button('下载 JSON 备份','get-backup') + field('选择备份文件','backup','','file','accept=".json,application/json" required'),
     async data => {
       const file = data.get('backup');
@@ -747,8 +830,10 @@ function backupDialog() {
       try { imported = JSON.parse(await file.text()); }
       catch { throw Error('备份无法解析为 JSON。'); }
       if (imported.version !== 1) throw Error('不支持这个备份版本。');
-      return change(validateBackup(imported),'工作区已恢复');
-    }, null, '替换并恢复');
+      const records = validateBackup(imported);
+      const next = cloud ? validateBackup(mergeWorkspaces(blank(),records,workspace)) : records;
+      return change(next, cloud ? `已导入${workspaceLabel}` : '工作区已恢复');
+    }, null, cloud ? `合并到${workspaceLabel}` : '替换并恢复');
 }
 
 function scheduleExport(initialStore) {
@@ -897,6 +982,7 @@ document.addEventListener('click', event => {
   const current = target.dataset.target === 'compare' ? compare : planner;
   const navigate = () => { render(); refreshData(); };
   switch (action) {
+    case 'cloud-retry': readCloud(); break;
     case 'retry':
       for (const [month, entry] of months) if (entry.error) months.delete(month);
       loadIndex();
@@ -1048,7 +1134,7 @@ function commitPlacement(lane, clientY, source) {
   if (existing?.day === day && existing.start === begin && existing.end === end) return;
   if (selectedCourse) stageCourse(null);
   const next = {...(existing ?? {id:id(),title:source.title,source:source.source,note:''}),day,start:begin,end};
-  savePlan(next,existing,existing ? '已移动场次' : '已排课');
+  savePlan(next,existing,existing ? '已移动场次' : '已排课').catch(error => toast(error.message));
 }
 
 document.addEventListener('dragstart', event => {
@@ -1120,10 +1206,18 @@ window.addEventListener('hashchange', () => {
   document.querySelector('main').focus({preventScroll:true});
 });
 window.addEventListener('storage', event => {
-  if (event.key !== storageKey) return;
+  if (cloud || event.key !== storageKey) return;
   try { workspace = event.newValue ? validateBackup(JSON.parse(event.newValue)) : blank(); render(); }
   catch { toast('其他标签页发送了无法读取的工作区。'); }
 });
 render();
 loadIndex();
+if (cloud) {
+  readCloud();
+  const refresh = () => {
+    if (!document.hidden && !dialog.open && !drag) readCloud(true);
+  };
+  setInterval(refresh,15000);
+  window.addEventListener('focus',refresh);
+}
 if (loadProblem) toast(loadProblem);

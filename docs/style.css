@@ -124,3 +124,7 @@ main{margin-left:218px;min-width:0;padding:0 clamp(18px,3.2vw,44px) 36px}.masthe
 .shift-marker::after{top:var(--meal-bottom);bottom:0}
 .shift-marker:hover::before,.shift-marker:hover::after,.shift-marker:focus-visible::before,.shift-marker:focus-visible::after{width:5px;left:3px}
 .shift-marker:focus-visible{outline-offset:0}
+
+.masthead-actions,#workspace-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.workspace-status{font-size:13px;color:var(--muted)}
+@media(max-width:560px){.masthead{height:auto;min-height:56px;padding-block:8px}.workspace-status{width:100%;text-align:right}}
