@@ -1,0 +1,142 @@
+import { json, workspace, privateHeaders } from './workspace.mjs';
+import { escape, headers as pageHeaders, loginPage, loginScript, membersPage } from './site/auth-page.mjs';
+
+const cookieName = '__Host-taa_session';
+const sessionSeconds = 30 * 24 * 60 * 60;
+const encode = new TextEncoder();
+const hex = bytes => [...bytes].map(value=>value.toString(16).padStart(2,'0')).join('');
+const key = () => hex(crypto.getRandomValues(new Uint8Array(32)));
+const hash = async secret => hex(new Uint8Array(await crypto.subtle.digest('SHA-256',encode.encode(secret))));
+const validKey = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+const timestamp = () => Math.floor(Date.now()/1000);
+const nameOf = value => typeof value === 'string' ? value.trim().normalize('NFKC').replace(/\s+/g,' ') : '';
+const sameOrigin = request => request.headers.get('Origin') === new URL(request.url).origin;
+const html = content => new Response(content,{headers:pageHeaders});
+const cookie = (token,maxAge) => `${cookieName}=${token}; Max-Age=${maxAge}; Path=/; Secure; HttpOnly; SameSite=Strict`;
+const home = headers => new Response(null,{status:303,headers:{...privateHeaders,...headers,Location:'/#attendance'}});
+const recognized = /^(?:\/|\/[a-z0-9-]+\.(?:js|css)|\/data\/(?:index|\d{4}-\d{2})\.json)$/;
+
+function sessionToken(request) {
+  const entry = (request.headers.get('Cookie') ?? '').split(/;\s*/).find(item => item.startsWith(cookieName+'='));
+  const token = entry?.slice(cookieName.length+1);
+  return validKey(token) ? token : null;
+}
+
+async function signedIn(request, env) {
+  const token = sessionToken(request);
+  if (!token) return null;
+  return env.DB.prepare(`SELECT m.id,m.name,m.role FROM sessions s JOIN members m ON s.member_id=m.id
+    WHERE s.token_hash=? AND s.expires_at>? AND m.active=1 AND m.version=s.member_version`)
+    .bind(await hash(token),timestamp()).first();
+}
+
+async function login(request, env) {
+  if (request.method !== 'POST' || !sameOrigin(request)) return json({error:'请求来源有误。'},403);
+  // Only the two short login fields are accepted.
+  if (!/^application\/json(?:;|$)/i.test(request.headers.get('Content-Type') ?? '') ||
+      Number(request.headers.get('Content-Length')) > 1024) return json({error:'请求格式有误。'},400);
+  let input;
+  try {
+    const text = await request.text();
+    if (text.length > 1024) return json({error:'请求格式有误。'},400);
+    input = JSON.parse(text);
+  } catch { return json({error:'请求格式有误。'},400); }
+  const name = nameOf(input?.name);
+  const invite = input?.invite;
+  const denied = () => json({error:'姓名与邀请链接不匹配，或链接已失效。'},403);
+  if (!name || name.length > 80 || !validKey(invite)) return denied();
+  const lookup = await hash(invite);
+  const member = await env.DB.prepare('SELECT id,name,version FROM members WHERE invite_hash=? AND active=1').bind(lookup).first();
+  if (!member || name.toLowerCase() !== member.name.toLowerCase()) return denied();
+  const token = key();
+  await env.DB.prepare('INSERT INTO sessions(token_hash,member_id,member_version,expires_at) VALUES(?,?,?,?)')
+    .bind(await hash(token),member.id,member.version,timestamp()+sessionSeconds).run();
+  return Response.json({ok:true},{headers:{...privateHeaders,'Set-Cookie':cookie(token,sessionSeconds)}});
+}
+
+async function members(request, env, user) {
+  if (user.role !== 'owner') return json({error:'此页面仅管理员可用。'},403);
+  let invitation = '';
+  let message = '';
+  if (request.method === 'POST') {
+    if (!sameOrigin(request)) return json({error:'请求来源有误。'},403);
+    if (Number(request.headers.get('Content-Length')) > 2048) return json({error:'请求格式有误。'},400);
+    const form = await request.formData();
+    const action = form.get('operation');
+    const memberId = form.get('id');
+    if (action === 'add') {
+      const name = nameOf(form.get('name'));
+      if (!name || name.length > 80) return json({error:'请填写名单中的姓名。'},400);
+      const invite = key();
+      const added = await env.DB.prepare(`INSERT INTO members(id,name,invite_hash,role) VALUES(?,?,?,'member')
+        ON CONFLICT(name) DO NOTHING RETURNING id`).bind(crypto.randomUUID(),name,await hash(invite)).first();
+      if (added) {
+        invitation = new URL(request.url).origin + '/#join=' + invite;
+        message = '已添加成员。';
+      } else message = '名单里已有同名成员，请为同名同事使用不同显示名。';
+    } else if (action === 'rotate') {
+      const invite = key();
+      const updated = await env.DB.prepare(`UPDATE members SET invite_hash=?,active=1,version=version+1
+        WHERE id=? AND role='member' RETURNING id`).bind(await hash(invite),memberId).first();
+      if (updated) {
+        invitation = new URL(request.url).origin + '/#join=' + invite;
+        message = '新链接已生成，旧链接及登录会话已失效。';
+      }
+    } else if (action === 'disable') {
+      await env.DB.prepare("UPDATE members SET active=0,version=version+1 WHERE id=? AND role='member'").bind(memberId).run();
+      message = '已停用成员访问。';
+    } else return json({error:'不支持此操作。'},400);
+  } else if (request.method !== 'GET') return json({error:'不支持此操作。'},405);
+  const roster = await env.DB.prepare('SELECT id,name,role,active FROM members ORDER BY role DESC,name').all();
+  return html(membersPage(roster.results,invitation,message));
+}
+
+async function appPage(request, env, url, user) {
+  if (!['GET','HEAD'].includes(request.method) || !recognized.test(url.pathname)) {
+    return new Response('Not found',{status:404,headers:privateHeaders});
+  }
+  if (url.pathname.startsWith('/data/')) {
+    try {
+      const origin = 'https://raw.githubusercontent.com/LucianLei/taa-shanghai/main/docs';
+      const live = await fetch(origin+url.pathname,{method:request.method,redirect:'error',signal:AbortSignal.timeout(5000),
+        cf:{cacheEverything:true,cacheTtlByStatus:{'200-299':300,'404':60,'500-599':0}}});
+      if (live.ok) return new Response(live.body,{headers:{...privateHeaders,'Content-Type':'application/json;charset=utf-8'}});
+    } catch { /* Use the archive snapshot bundled at deployment. */ }
+  }
+  const asset = await env.ASSETS.fetch(request);
+  if (!asset.ok || url.pathname !== '/' || request.method === 'HEAD') return asset;
+  const body = await asset.text();
+  const extras = `<span class="status-text">${escape(user.name)}</span>${user.role === 'owner' ?
+    '<a class="button secondary" href="/auth/members">成员名单</a>' : ''}<form method="post" action="/auth/logout"><button class="button secondary">退出</button></form>`;
+  return new Response(body.replace('</head>', '<meta name="taa-cloud-workspace" content="enabled">\n</head>')
+    .replace('<div id="workspace-controls"></div>', '<div id="workspace-controls"></div>'+extras),
+    {headers:{...privateHeaders,'Content-Type':'text/html;charset=utf-8','Referrer-Policy':'no-referrer'}});
+}
+
+export default {
+  async fetch(request,env) {
+    const url = new URL(request.url);
+    try {
+      if (url.pathname === '/auth/login') return await login(request,env);
+      if (url.pathname === '/auth/login.js' && request.method === 'GET') {
+        return new Response(loginScript,{headers:{...privateHeaders,'Content-Type':'text/javascript;charset=utf-8'}});
+      }
+      const user = await signedIn(request,env);
+      if (!user) {
+        if (url.pathname === '/' && request.method === 'GET') return html(loginPage());
+        return json({error:'请从专属邀请链接重新登录。'},401);
+      }
+      if (url.pathname === '/auth/logout') {
+        if (request.method !== 'POST' || !sameOrigin(request)) return json({error:'请求来源有误。'},403);
+        await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await hash(sessionToken(request))).run();
+        return home({'Set-Cookie':cookie('',0)});
+      }
+      if (url.pathname === '/auth/members') return await members(request,env,user);
+      if (url.pathname === '/workspace-api/team') return await workspace(request,env,'team');
+      if (url.pathname === '/workspace-api/personal') return await workspace(request,env,'user:'+user.id);
+      return await appPage(request,env,url,user);
+    } catch {
+      return json({error:'工作区服务暂时不可用，请稍后再试。'},503);
+    }
+  }
+};

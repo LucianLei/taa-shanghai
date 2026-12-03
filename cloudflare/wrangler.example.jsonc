@@ -1,0 +1,19 @@
+{
+  "$schema": "https://developers.cloudflare.com/workers/wrangler/configuration/",
+  "name": "taa-shanghai-workspace",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-03",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {"pattern": "taa.lucianlei.uk", "custom_domain": true}
+  ],
+  "assets": {
+    "directory": "../docs",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {"binding": "DB", "database_name": "taa-shanghai-workspace", "database_id": "REPLACE_WITH_D1_DATABASE_ID", "migrations_dir": "migrations"}
+  ]
+}
