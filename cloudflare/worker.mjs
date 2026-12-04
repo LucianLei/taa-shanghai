@@ -134,7 +134,10 @@ async function appPage(request, env, url, user) {
       .bind(now+sessionSeconds,await hash(token),now).run();
     headers['Set-Cookie'] = cookie(token,sessionSeconds);
   }
-  return new Response(body.replace('</head>', '<meta name="taa-cloud-workspace" content="enabled">\n</head>')
+  return new Response(body.replace('</head>', `<meta name="taa-cloud-workspace" content="enabled">
+    <meta name="taa-member-id" content="${escape(user.id)}">
+    <meta name="taa-member-name" content="${escape(user.name)}">
+    </head>`)
     .replace('<div id="workspace-controls"></div>', '<div id="workspace-controls"></div>'+extras),{headers});
 }
 
@@ -154,14 +157,14 @@ export default {
       }
       if (url.pathname === '/auth/logout') {
         if (request.method !== 'POST' || !await protectedForm(request,await sessionProof(request))) {
-          return html(formErrorPage('/#attendance','返回工作区'),403);
+          return html(formErrorPage('/#calendar','返回工作区'),403);
         }
         await env.DB.prepare('DELETE FROM sessions WHERE token_hash=?').bind(await hash(sessionToken(request))).run();
         return home({'Set-Cookie':cookie('',0)});
       }
       if (url.pathname === '/auth/members') return await members(request,env,user);
-      if (url.pathname === '/workspace-api/team') return await workspace(request,env,'team');
-      if (url.pathname === '/workspace-api/personal') return await workspace(request,env,'user:'+user.id);
+      if (url.pathname === '/workspace-api/team') return await workspace(request,env,'team',user);
+      if (url.pathname === '/workspace-api/personal') return await workspace(request,env,'user:'+user.id,user);
       return await appPage(request,env,url,user);
     } catch {
       return json({error:'工作区服务暂时不可用，请稍后再试。'},503);

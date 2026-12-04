@@ -165,3 +165,10 @@ main{margin-left:218px;min-width:0;padding:0 clamp(18px,3.2vw,44px) 36px}.masthe
   .course-match-list{padding-inline:12px}
   .course-match-list .button{min-height:40px}
 }
+
+.idea-cards .card > h2{margin-bottom:5px}
+.idea-comments{padding:0;margin:12px 0 0;list-style:none;border-top:1px solid var(--line)}
+.idea-comments li{padding-top:10px}
+.idea-comments li + li{border-top:1px solid var(--line)}
+.idea-comments li p{margin:4px 0 10px}
+.planner-device{padding:22px;display:grid;gap:10px;justify-items:start}

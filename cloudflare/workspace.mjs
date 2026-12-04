@@ -1,8 +1,10 @@
-const names = ['ideas','nodes','plan','attendance'];
+import { validIdeaDiscussion } from '../docs/idea-discussion.js';
+
+const names = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments'];
 const empty = () => Object.fromEntries(names.map(key => [key, []]));
 export const privateHeaders = {'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
 export const json = (body,status=200) => Response.json(body,{status,headers:privateHeaders});
-const recordLimits = {ideas:10000,nodes:10000,plan:10000,attendance:25000};
+const recordLimits = {ideas:10000,nodes:10000,plan:10000,attendance:25000,ideaLikes:25000,ideaComments:25000};
 const maxBytes = 700000;
 
 function isWorkspace(payload) {
@@ -36,7 +38,7 @@ function validRecords(data) {
     }
     return false;
   })) return false;
-  if (!data.ideas.every(row => title(row.title) && string(row.body,4000) && string(row.updated,40))) return false;
+  if (!data.ideas.every(row => title(row.title) && string(row.body,4000) && string(row.updated,40)) || !validIdeaDiscussion(data)) return false;
   if (!data.plan.every(row => day(row.day) && time(row.start) && time(row.end) && row.end > row.start &&
     title(row.title) && string(row.source ?? '',300) && string(row.note ?? '',1500))) return false;
   const attendanceIds = new Set();
@@ -53,9 +55,37 @@ function validRecords(data) {
   });
 }
 
-export async function workspace(request, env, scope) {
+const readWorkspace = (env,scope) => env.DB.prepare('SELECT revision, payload, updated_at FROM workspaces WHERE scope = ?').bind(scope).first();
+
+function attributeIdeas(previous, current, actor, restoreAuthors) {
+  const posts = new Map(previous.ideas.map(row => [row.id,row]));
+  const identity = {authorId:actor.id,author:actor.name};
+  current.ideas = current.ideas.map(row => {
+    const original = posts.get(row.id);
+    const {author,authorId,...unattributed} = row;
+    if (!original) return restoreAuthors && authorId ? row : {...unattributed,...identity};
+    return original.authorId ? {...unattributed,authorId:original.authorId,author:original.author} : unattributed;
+  });
+  const retained = new Set(current.ideas.map(row=>row.id));
+  for (const type of ['ideaLikes','ideaComments']) {
+    const originals = (previous[type] ?? []).filter(row => retained.has(row.ideaId));
+    const existing = new Map(originals.map(row => [row.id,row]));
+    if (current[type] === undefined) { current[type] = originals; continue; }
+    const incoming = new Map(current[type].map(row => [row.id,row]));
+    for (const row of originals) {
+      const next = incoming.get(row.id);
+      if (!next && row.authorId === actor.id && type === 'ideaLikes') continue;
+      if (!next || Object.keys(next).length !== Object.keys(row).length ||
+          Object.entries(row).some(([key,value]) => next[key] !== value)) return false;
+    }
+    current[type] = current[type].map(row => existing.get(row.id) ?? (restoreAuthors ? row : {...row,...identity}));
+  }
+  return true;
+}
+
+export async function workspace(request, env, scope, actor) {
   if (request.method === 'GET') {
-    const row = await env.DB.prepare('SELECT revision, payload, updated_at FROM workspaces WHERE scope = ?').bind(scope).first();
+    const row = await readWorkspace(env,scope);
     return row ? json({revision:row.revision,workspace:JSON.parse(row.payload),updatedAt:row.updated_at}) :
       json({revision:0,workspace:empty(),updatedAt:null});
   }
@@ -68,15 +98,24 @@ export async function workspace(request, env, scope) {
   let input;
   try { input = JSON.parse(body); }
   catch { return json({error:'记录格式有误。'},400); }
-  if (!input || !Number.isSafeInteger(input.revision) || input.revision < 0 || !validRecords(input.workspace)) {
+  if (!input?.workspace || !Number.isSafeInteger(input.revision) || input.revision < 0 || typeof input.workspace !== 'object') {
     return json({error:'记录格式有误。'},400);
   }
+  const data = input.workspace;
+  const complete = {...data,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
+  if (!validRecords(complete)) return json({error:'记录格式有误。'},400);
+  const current = await readWorkspace(env,scope);
+  if ((current?.revision ?? 0) !== input.revision) return json({error:'工作区已更新。'},409);
+  const previous = current ? JSON.parse(current.payload) : empty();
+  if (!attributeIdeas(previous,data,actor,input.restore === true && (scope !== 'team' || actor.role === 'owner'))) return json({error:'无法修改该成员的点赞或评论。'},403);
+  if (!validRecords(data)) return json({error:'记录格式有误。'},400);
   const updatedAt = new Date().toISOString();
-  const payload = JSON.stringify(input.workspace);
+  const payload = JSON.stringify(data);
+  if (new TextEncoder().encode(payload).byteLength > maxBytes) return json({error:'工作区数据超过保存上限。'},413);
   const saved = input.revision === 0
     ? await env.DB.prepare('INSERT INTO workspaces (scope,revision,payload,updated_at) VALUES (?,1,?,?) ON CONFLICT(scope) DO NOTHING RETURNING revision')
         .bind(scope,payload,updatedAt).first()
     : await env.DB.prepare('UPDATE workspaces SET revision = revision + 1, payload = ?, updated_at = ? WHERE scope = ? AND revision = ? RETURNING revision')
         .bind(payload,updatedAt,scope,input.revision).first();
-  return saved ? json({revision:saved.revision,workspace:input.workspace,updatedAt}) : json({error:'工作区已更新。'},409);
+  return saved ? json({revision:saved.revision,workspace:data,updatedAt}) : json({error:'工作区已更新。'},409);
 }

@@ -1,4 +1,5 @@
-import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js';
+import { validIdeaDiscussion } from './idea-discussion.js';
+import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=team-ideas';
 import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance } from './attendance-data.js';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
@@ -10,12 +11,17 @@ const status = document.querySelector('#notice');
 const storageKey = 'taa-shanghai-workspace-v1';
 const sharedWorkspaceUrl = 'https://taa.lucianlei.uk/';
 const cloudEnabled = document.querySelector('meta[name="taa-cloud-workspace"]') !== null;
+const memberId = document.querySelector('meta[name="taa-member-id"]')?.content;
+const memberName = document.querySelector('meta[name="taa-member-name"]')?.content;
 const cloudScope = new URLSearchParams(location.search).get('scope') === 'personal' ? 'personal' : 'team';
 const cloud = cloudEnabled ? createCloudWorkspace(cloudScope, validateBackup) : null;
 let cloudSnapshot;
 let cloudReading = false;
 let cloudWriting = false;
 let cloudProblem = '';
+const member = cloud && memberId && memberName ? {authorId:memberId, author:memberName} : null;
+const teamDiscussion = cloudScope === 'team' && Boolean(member);
+const phonePlanner = matchMedia('(max-width: 680px), (pointer: coarse) and (max-width: 950px) and (max-height: 550px)');
 const workspaceLabel = cloudScope === 'personal' ? '个人工作区' : '团队工作区';
 const root = new URL('./data/', location.href);
 const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -28,7 +34,7 @@ const shiftGuides = [
 ];
 const mealStartMinutes = 4 * 60;
 const mealEndMinutes = 5 * 60;
-const blank = () => ({ideas: [], nodes: [], plan: [], attendance: []});
+const blank = () => ({ideas: [], nodes: [], plan: [], attendance: [], ideaLikes: [], ideaComments: []});
 const shanghaiDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 const addDays = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7));
@@ -81,8 +87,8 @@ function toast(message) {
   toastTimer = setTimeout(() => { status.textContent = ''; }, 5000);
 }
 
-function change(next, message) {
-  if (cloud) return saveCloud(next,message);
+function change(next, message, restore = false) {
+  if (cloud) return saveCloud(next,message,restore);
   try {
     localStorage.setItem(storageKey, JSON.stringify(next));
     workspace = next;
@@ -99,7 +105,7 @@ function change(next, message) {
 function workspaceControls() {
   const controls = document.querySelector('#workspace-controls');
   if (!cloud) {
-    controls.innerHTML = `<a class="button secondary" href="${sharedWorkspaceUrl}#attendance" target="_blank" rel="noopener">云端工作区</a>`;
+    controls.innerHTML = `<a class="button secondary" href="${sharedWorkspaceUrl}#calendar" target="_blank" rel="noopener">云端工作区</a>`;
     return;
   }
   const switchScope = cloudScope === 'personal' ? 'team' : 'personal';
@@ -132,7 +138,7 @@ async function readCloud(quiet = false) {
   }
 }
 
-async function saveCloud(next, message) {
+async function saveCloud(next, message, restore) {
   if (cloudWriting || !cloudSnapshot) {
     toast(cloudWriting ? '上一条记录还在保存，请稍后再试。' : '云端工作区还未连接。');
     return false;
@@ -140,7 +146,7 @@ async function saveCloud(next, message) {
   cloudWriting = true;
   workspaceControls();
   try {
-    cloudSnapshot = await cloud.save(cloudSnapshot,next);
+    cloudSnapshot = await cloud.save(cloudSnapshot,next,restore);
     workspace = cloudSnapshot.workspace;
     cloudProblem = '';
     render();
@@ -183,7 +189,8 @@ function validateBackup(data) {
     Number.isSafeInteger(row.count) && row.count >= 0 && row.count <= 1000000 &&
     text(row.note, 1500) && ['manual','import'].includes(row.source)) ||
     !unique(records) || new Set(records.map(attendanceIdentity)).size !== records.length) throw Error('备份中的到课记录格式不正确。');
-  return {ideas: data.ideas, nodes: data.nodes, plan: data.plan, attendance: records};
+  if (!validIdeaDiscussion(data)) throw Error('备份中的想法署名、点赞或评论格式不正确。');
+  return {ideas:data.ideas,nodes:data.nodes,plan:data.plan,attendance:records,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
 }
 
 async function getJSON(url) {
@@ -658,15 +665,54 @@ function reviewAttendance(parsed) {
   dialog.classList.add('poster-dialog','attendance-review');
 }
 
-function ideasPage() {
+function visibleIdeas() {
   const needle = ideaFilter.toLowerCase();
-  const items = workspace.ideas.filter(item => (item.title + '\n' + item.body).toLowerCase().includes(needle));
-  return heading('想法收集', '记录可以在七宝试行的做法、楼面反馈和待验证的问题。', button('＋ 记录想法','new-idea','primary')) +
-    `<section class="panel filters"><label class="filter-row">搜索想法 <input type="search" class="date-control" data-field="idea-filter" value="${html(ideaFilter)}"></label></section><div id="idea-results">${ideaCards(items)}</div>`;
+  return workspace.ideas.filter(item => [item.title,item.author,item.body].join(' ').toLowerCase().includes(needle));
 }
+
+function ideasPage() {
+  const subtitle = teamDiscussion ? '团队成员可以查看、点赞和评论。' :
+    cloud ? '这里的想法保存在个人工作区。' : '这里的想法保存在当前浏览器。';
+  return heading('想法收集',subtitle,button('＋ 记录想法','new-idea','primary')) +
+    `<section class="panel filters"><label class="filter-row">搜索想法 <input type="search" class="date-control" data-field="idea-filter" value="${html(ideaFilter)}"></label></section><div id="idea-results">${ideaCards(visibleIdeas())}</div>`;
+}
+
 function ideaCards(items) {
-  return items.length ? `<div class="cards">${items.map(item => `<article class="card"><h2>${html(item.title)}</h2><p>${html(item.body)}</p><small>更新于 ${html(displayDate(item.updated))}</small><div class="card-actions">${button('编辑','edit-idea','secondary small',`data-key="${html(item.id)}"`)}</div></article>`).join('')}</div>` :
-    `<div class="panel">${empty(ideaFilter ? '没有匹配的想法。' : '还没有想法。点击「记录想法」开始。')}</div>`;
+  if (!items.length) return `<div class="panel">${empty(ideaFilter ? '没有匹配的想法。' : '还没有想法。点击「记录想法」开始。')}</div>`;
+  return `<div class="cards idea-cards">${items.map(item => {
+    const key = `data-key="${html(item.id)}"`;
+    const likes = workspace.ideaLikes.filter(row => row.ideaId === item.id);
+    const comments = workspace.ideaComments.filter(row => row.ideaId === item.id);
+    const liked = teamDiscussion && likes.some(row => row.authorId === member.authorId);
+    return `<article class="card"><h2>${html(item.title)}</h2>
+      <small><strong>${html(item.author || '未署名')}</strong> · ${html(displayDate(item.updated))}</small>
+      <p>${html(item.body)}</p>
+      <div class="card-actions">
+        ${teamDiscussion ? `${chip(`点赞 ${likes.length}`,'idea-like',liked,key)}${button(`评论 ${comments.length}`,'idea-comment','secondary small',key)}` : ''}
+        ${button('编辑','edit-idea','secondary small',key)}
+      </div>
+      ${comments.length ? `<ul class="idea-comments" aria-label="评论">${comments.map(comment => `<li>
+        <small><strong>${html(comment.author)}</strong> · ${html(displayDate(comment.created))}</small>
+        <p>${html(comment.body)}</p></li>`).join('')}</ul>` : ''}
+    </article>`;
+  }).join('')}</div>`;
+}
+
+function toggleIdeaLike(item) {
+  if (!teamDiscussion || !item) return;
+  const previous = workspace.ideaLikes.find(row => row.ideaId === item.id && row.authorId === member.authorId);
+  const ideaLikes = previous ? workspace.ideaLikes.filter(row => row.id !== previous.id) :
+    [...workspace.ideaLikes,{id:id(),ideaId:item.id,...member}];
+  return change({...workspace,ideaLikes},previous ? '已取消点赞' : '已点赞');
+}
+
+function commentOnIdea(item) {
+  if (!teamDiscussion || !item) return;
+  openDialog('添加评论', `<p>${html(item.title)}</p>` + textarea('评论','body','',2000), data => {
+    const body = required(data,'body','请输入评论。');
+    const comment = {id:id(),ideaId:item.id,...member,body,created:ideaDate()};
+    return change({...workspace,ideaComments:[...workspace.ideaComments,comment]},'评论已发表');
+  },null,'发表评论');
 }
 
 function nodeDepth(node) {
@@ -709,6 +755,9 @@ function catalogItems() {
 }
 
 function plannerPage() {
+  if (phonePlanner.matches) return `<header class="heading"><h1>课程编排</h1></header>
+    <section class="panel planner-device"><h2>请使用电脑访问</h2><p>请在电脑上打开工作台进行课程编排。</p>
+      <a href="#calendar" class="button secondary">返回课表分析</a></section>`;
   const dayList = dates(planner);
   const rows = workspace.plan.filter(item => dayList.includes(item.day)).sort(sortEvents);
   return heading('课程编排','用官网课程或自定义课程，排出七宝的试行课表。',button('导出 Numbers 可打开的 XLSX','export','primary',rows.length ? '' : 'disabled')) +
@@ -742,7 +791,7 @@ function render() {
   const scrollPositions = new Map([...page.querySelectorAll('[data-calendar-scroll]')].map(element =>
     [element.dataset.calendarScroll,element.scrollLeft]));
   workspaceControls();
-  page.innerHTML = cloud && !cloudSnapshot && active !== 'calendar'
+  page.innerHTML = cloud && !cloudSnapshot && active !== 'calendar' && !(active === 'planner' && phonePlanner.matches)
     ? `<div class="panel">${empty(html(cloudProblem || '正在读取' + workspaceLabel + '…'))}
         ${cloudProblem ? button('重新连接','cloud-retry','quiet') : ''}</div>`
     : pages[active]();
@@ -802,12 +851,16 @@ function replaceRecord(records, existing, next) {
   return existing ? records.map(item => item.id === existing.id ? next : item) : [next, ...records];
 }
 
+const ideaDate = () => new Intl.DateTimeFormat('sv-SE',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Shanghai'}).format(new Date());
+
 function editIdea(item) {
   openDialog(item ? '编辑想法' : '记录想法', field('标题','title',item?.title,'text','required maxlength="300" autofocus') + textarea('内容','body',item?.body,4000),
     data => {
-      const row = {id: item?.id ?? id(), title: required(data,'title','请填写想法标题。'), body: data.get('body').trim(), updated: new Intl.DateTimeFormat('sv-SE',{dateStyle:'short',timeStyle:'short',timeZone:'Asia/Shanghai'}).format(new Date())};
+      const row = {...(item || member),id:item?.id ?? id(),title:required(data,'title','请填写想法标题。'),body:data.get('body').trim(),updated:ideaDate()};
       return change({...workspace, ideas: replaceRecord(workspace.ideas,item,row)},'想法已保存');
-    }, item && (() => change({...workspace,ideas:workspace.ideas.filter(row => row.id !== item.id)},'想法已删除')));
+    }, item && (() => change({...workspace,ideas:workspace.ideas.filter(row => row.id !== item.id),
+      ideaLikes:workspace.ideaLikes.filter(row => row.ideaId !== item.id),
+      ideaComments:workspace.ideaComments.filter(row => row.ideaId !== item.id)},'想法已删除')));
 }
 
 function editNode(item, parent = null) {
@@ -879,7 +932,7 @@ function backupDialog() {
       if (imported.version !== 1) throw Error('不支持这个备份版本。');
       const records = validateBackup(imported);
       const next = cloud ? validateBackup(mergeWorkspaces(blank(),records,workspace)) : records;
-      return change(next, cloud ? `已导入${workspaceLabel}` : '工作区已恢复');
+      return change(next, cloud ? `已导入${workspaceLabel}` : '工作区已恢复',true);
     }, null, cloud ? `合并到${workspaceLabel}` : '替换并恢复');
 }
 
@@ -1011,7 +1064,7 @@ function download(file, name) {
 
 function useSession(seed) {
   location.hash = 'planner';
-  editPlan(null, seed);
+  if (!phonePlanner.matches) editPlan(null,seed);
 }
 
 document.querySelector('#quick-idea').onclick = () => editIdea();
@@ -1083,6 +1136,8 @@ document.addEventListener('click', event => {
       break;
     }
     case 'new-idea': editIdea(); break;
+    case 'idea-like': toggleIdeaLike(workspace.ideas.find(row => row.id === key)); break;
+    case 'idea-comment': commentOnIdea(workspace.ideas.find(row => row.id === key)); break;
     case 'edit-idea': editIdea(workspace.ideas.find(row => row.id === key)); break;
     case 'flow-mode': flowMode = value; render(); break;
     case 'new-node': editNode(null,key || null); break;
@@ -1137,8 +1192,7 @@ document.addEventListener('input', event => {
   const {field: changed} = event.target.dataset;
   if (changed === 'idea-filter') {
     ideaFilter = event.target.value;
-    document.querySelector('#idea-results').innerHTML = ideaCards(workspace.ideas.filter(item =>
-      (item.title + '\n' + item.body).toLowerCase().includes(ideaFilter.toLowerCase())));
+    document.querySelector('#idea-results').innerHTML = ideaCards(visibleIdeas());
   }
   if (changed === 'catalog-filter') {
     catalogFilter = event.target.value;
@@ -1267,6 +1321,13 @@ window.addEventListener('hashchange', () => {
   selectedCourse = null;
   render();
   document.querySelector('main').focus({preventScroll:true});
+});
+phonePlanner.addEventListener('change',() => {
+  if (location.hash === '#planner') {
+    selectedCourse = null;
+    if (phonePlanner.matches && dialog.open) dialog.close();
+    render();
+  }
 });
 window.addEventListener('storage', event => {
   if (cloud || event.key !== storageKey) return;

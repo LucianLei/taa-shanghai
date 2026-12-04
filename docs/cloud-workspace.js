@@ -1,4 +1,4 @@
-const keys = ['ideas','nodes','plan','attendance'];
+const keys = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments'];
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 
 export class WorkspaceConflict extends Error {}
@@ -6,9 +6,9 @@ export class WorkspaceConflict extends Error {}
 export function mergeWorkspaces(base, edited, latest) {
   const merged = {};
   for (const name of keys) {
-    const before = new Map(base[name].map(item => [item.id,item]));
-    const draft = new Map(edited[name].map(item => [item.id,item]));
-    const remote = new Map(latest[name].map(item => [item.id,item]));
+    const before = new Map((base[name] ?? []).map(item => [item.id,item]));
+    const draft = new Map((edited[name] ?? []).map(item => [item.id,item]));
+    const remote = new Map((latest[name] ?? []).map(item => [item.id,item]));
     const changed = new Set([...before.keys(), ...draft.keys()]);
     for (const id of changed) {
       const previous = before.get(id);
@@ -19,7 +19,7 @@ export function mergeWorkspaces(base, edited, latest) {
       if (next) remote.set(id,next);
       else remote.delete(id);
     }
-    const additions = edited[name].filter(item => !before.has(item.id)).map(item => remote.get(item.id));
+    const additions = (edited[name] ?? []).filter(item => !before.has(item.id)).map(item => remote.get(item.id));
     for (const item of additions) remote.delete(item.id);
     merged[name] = [...additions,...remote.values()];
   }
@@ -39,7 +39,7 @@ export function createCloudWorkspace(scope, validate) {
   }
   return {
     read: () => request(),
-    async save(base, edited) {
+    async save(base, edited, restore = false) {
       let current = base;
       for (let attempt = 0; attempt < 3; attempt++) {
         let next;
@@ -50,7 +50,7 @@ export function createCloudWorkspace(scope, validate) {
         }
         try {
           return await request({method:'PUT',headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({revision:current.revision,workspace:next})});
+            body:JSON.stringify({revision:current.revision,workspace:next,restore})});
         } catch (error) {
           if (!(error instanceof WorkspaceConflict)) throw error;
           current = await request();

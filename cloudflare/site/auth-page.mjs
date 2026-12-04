@@ -29,9 +29,13 @@ export const loginScript = `
   if (new URLSearchParams(location.search).has('signedout')) {
     try { localStorage.removeItem(rememberKey); } catch {}
   }
-  if (invite || location.search) history.replaceState(null,'',location.pathname);
+  if (location.search) history.replaceState(null,'',location.pathname + location.hash);
   button.disabled = !invite;
   if (!invite) status.textContent = '请用管理员发给你的个人邀请链接打开。';
+  window.addEventListener('hashchange', () => {
+    const nextInvite = new URLSearchParams(location.hash.slice(1)).get('join') || '';
+    if (nextInvite !== invite) location.reload();
+  });
 
   async function invitationFingerprint() {
     const digest = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(invite));
@@ -40,19 +44,24 @@ export const loginScript = `
 
   async function enter(name,fingerprint) {
     button.disabled = true;
-    status.textContent = '正在进入…';
+    status.textContent = '正在登录…';
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(),12000);
     try {
-      const result = await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      const result = await fetch('/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},signal:controller.signal,
         body:JSON.stringify({name,invite})});
       const data = await result.json();
       if (!result.ok) throw Error(data.error || '暂时无法进入。');
       try {
         if (fingerprint) localStorage.setItem(rememberKey,JSON.stringify({name:data.name || name,fingerprint}));
       } catch {}
-      location.replace('/#attendance');
+      // A new query forces the browser to load the authenticated document.
+      location.replace('/?signedin=1#calendar');
     } catch (error) {
-      status.textContent = error.message || '暂时无法进入，请重试。';
+      status.textContent = error.name === 'AbortError' ? '登录超时，请再试一次。' : error.message || '暂时无法进入，请重试。';
       button.disabled = false;
+    } finally {
+      clearTimeout(timeout);
     }
   }
 
@@ -109,7 +118,7 @@ export function formErrorPage(path,label) {
 }
 
 export function membersPage(members,proof,invite='',message='') {
-  return page('成员名单', `<h1>成员名单</h1><a href="/#attendance">返回工作区</a>
+  return page('成员名单', `<h1>成员名单</h1><a href="/#calendar">返回工作区</a>
     ${message ? `<p role="status">${escape(message)}</p>` : ''}
     ${invite ? `<div class="invite-copy"><label>专属邀请链接 <input id="invite-link" readonly value="${escape(invite)}" dir="ltr" aria-label="专属邀请链接"></label>
       <button type="button" id="copy-invite">复制链接</button></div>
