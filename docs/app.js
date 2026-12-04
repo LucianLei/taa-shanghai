@@ -1075,6 +1075,11 @@ document.addEventListener('click', event => {
   if (!target) {
     const lane = event.target.closest('.lane[data-editable="true"]');
     if (lane && selectedCourse) commitPlacement(lane,event.clientY,selectedCourse);
+    if (focusedCourse && document.querySelector('[data-page="calendar"][aria-current="page"]') &&
+        event.target.closest('#content') && !event.target.closest('button, a, input, select, textarea, label, summary')) {
+      focusedCourse = null;
+      render();
+    }
     return;
   }
   if (target.disabled) return;
