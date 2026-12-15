@@ -76,11 +76,22 @@ main{margin-left:218px;min-width:0;padding:0 clamp(18px,3.2vw,44px) 36px}.masthe
 
 .sr-only{position:absolute;width:1px;height:1px;clip-path:inset(50%);overflow:hidden;white-space:nowrap}
 .attendance-filter{display:flex;gap:6px;align-items:center;color:var(--muted);font-size:14px}
-.attendance-entry{display:grid;grid-template-columns:minmax(200px,1fr) minmax(100px,145px) auto;align-items:end;gap:8px 12px;padding:12px 19px 16px;background:#faf9fe;border-top:1px solid var(--line)}
-.attendance-entry .field{min-width:0;margin-bottom:0}
-.attendance-entry .form-error{grid-column:1/-1;margin:0}
+.entry-tip{margin:0;padding:0 19px 14px;color:var(--muted);font-size:14px}
+.entry-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding:13px 19px;background:#faf9fe;font-size:14px}
+.entry-footer [role=status]{margin-right:auto;color:var(--muted)}
+.attendance-entry .form-error{width:100%;margin:0}
 .attendance-entry .form-error:empty{display:none}
 .attendance-table td:nth-child(2){white-space:normal;min-width:190px}
+.attendance-entry .attendance-table td:nth-child(2){min-width:0;overflow-wrap:anywhere}
+.attendance-entry :is(th,td):first-child{width:90px;font-variant-numeric:tabular-nums}
+.attendance-entry :is(th,td):last-child{width:200px}
+.entry-count{width:88px;border:1px solid #c9cbe0;background:white;padding:7px 4px;color:var(--ink);text-align:center;font:inherit;font-size:16px;font-variant-numeric:tabular-nums}
+.entry-count + small{margin-left:10px;color:var(--muted);font-size:12px}
+.attendance-entry .modified{background:#f8f6ff}
+.modified .entry-count{border-color:#9177db}
+.modified .entry-count + small{color:var(--accent)}
+.entry-count[aria-invalid=true]{border-color:#c13950}
+.entry-count[aria-invalid=true] + small{color:#a1193b}
 .record-note{display:block;color:var(--muted);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
 .attendance-totals{padding:0 19px 14px;display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;color:var(--muted);font-size:14px}
 .attendance-totals b{color:var(--ink);font-size:23px}
@@ -90,9 +101,13 @@ main{margin-left:218px;min-width:0;padding:0 clamp(18px,3.2vw,44px) 36px}.masthe
 .attendance-overwrite{display:inline-block;margin-bottom:10px;font-size:14px}
 .attendance-review .dialog-actions{position:static;margin:6px 0 0}
 .attendance-review h2{padding-right:0}
-@media(max-width:540px){
-  .attendance-entry{grid-template-columns:minmax(0,1fr) auto}
-  .attendance-entry label:first-child{grid-column:1/-1}
+@media(max-width:680px){
+  .attendance-entry :is(th,td){padding:9px 6px}
+  .attendance-entry :is(th,td):first-child{width:58px;padding-left:10px}
+  .attendance-entry :is(th,td):last-child{width:100px;text-align:center;white-space:normal}
+  .entry-count + small{display:block;margin:4px 0 0}
+  .entry-footer{padding:10px;gap:3px;font-size:13px}
+  .entry-tip{padding:0 12px 12px;font-size:13px}
 }
 
 .planner .event[draggable="true"]{cursor:grab}

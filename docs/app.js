@@ -70,7 +70,10 @@ let lastArchiveCheck = 0;
 const months = new Map();
 const compare = { day: monday(shanghaiDate()), span: 14, stores: ['R705', 'R678'], layout: 'side' };
 const planner = { day: monday(shanghaiDate()), span: 7 };
-const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705', period: 'week', choice: ''};
+const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705', period: 'week'};
+const attendanceDrafts = new Map();
+const attendanceScope = () => attendance.store + '/' + attendance.day;
+let savingAttendance = false;
 let flowMode = 'list';
 let ideaFilter = '';
 let catalogFilter = '';
@@ -490,7 +493,6 @@ function attendanceCourses(day, store, includeRemoved = false) {
 
 function setAttendanceDay(day) {
   attendance.day = day;
-  attendance.choice = '';
   render();
   refreshData();
 }
@@ -548,11 +550,11 @@ function attendanceSummary() {
 }
 
 function attendancePage() {
-  const {day,store,choice} = attendance;
-  const intro = heading('课程统计','选中当天的课程，记录到课人数。',`<div class="chips">
+  const {day,store} = attendance;
+  const intro = heading('课程统计','直接填写到课人数，完成后一起保存。',`<div class="chips">
     ${button('下载 CSV 模板','attendance-template')}${button('导入历史记录','attendance-import','primary')}</div>`);
   const rows = dailyAttendanceRows();
-  const selected = rows.find(row => row.key === choice);
+  const drafts = attendanceDrafts.get(attendanceScope());
   const month = day.slice(0,7);
   const choices = index?.stores ?? [{id:'R705',name:'七宝'}];
   const loadMessage = archiveError || (index?.months.includes(month) && !months.get(month)?.data ?
@@ -565,40 +567,73 @@ function attendancePage() {
     <input type="date" class="date-control" aria-label="到课记录日期" value="${day}" data-field="attendance-date">
     ${button('›','attendance-shift','secondary small','aria-label="后一天" data-value="1"')}
     ${button('补录课程','attendance-manual','secondary small')}</div></div>
-    ${rows.length ? `<form id="attendance-entry" class="attendance-entry" data-day="${day}" data-store="${store}">
-      <label class="field">课程<select name="course" data-field="attendance-course" required>
-      <option value="">选择当天的一节课</option>${rows.map(row => `<option value="${html(row.key)}" ${row.key === choice ? 'selected' : ''}>${row.start || '时间未填'} · ${html(row.title)}</option>`).join('')}</select></label>
-      ${field('实际到课人数','count',selected?.record?.count,'number','required min="0" max="1000000" step="1" inputmode="numeric"')}
-      <button type="submit" class="button" ${selected ? '' : 'disabled'}>保存人数</button>
+    ${rows.length ? `<form id="attendance-entry" class="attendance-entry" data-scope="${attendanceScope()}">
+    <p class="entry-tip">按回车填下一行，也可粘贴一行或一列人数。留空保留原记录，没人到课请填 0。</p>
+    <table class="table attendance-table">
+      <thead><tr><th scope="col">开始</th><th scope="col">课程</th><th scope="col">到课人数</th></tr></thead>
+      <tbody>${rows.map(row => {
+        const record = row.record;
+        const label = !record ? '待填写' : record.source === 'import' ? record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : record.sessionId ? '已登记' : '手动补录';
+        return `<tr><td>${row.start || '—'}</td><td>${html(row.title)}
+          ${record?.note ? `<small class="record-note">${html(record.note)}</small>` : ''}</td>
+          <td><input class="entry-count" inputmode="numeric" enterkeyhint="next" autocomplete="off"
+            aria-label="${html([row.start,row.title,'到课人数'].join(' '))}" data-key="${html(row.key)}"
+            data-saved="${record?.count ?? ''}" value="${html(drafts?.get(row.key)?.value ?? record?.count ?? '')}" placeholder="—">
+            <small data-label="${label}">${label}</small></td></tr>`;
+      }).join('')}</tbody>
+    </table>
+    <div class="entry-footer">
       <p class="form-error" role="alert"></p>
-    </form>
-    <div class="scroll" tabindex="0" role="region" aria-label="当天课程和到课人数"><table class="table attendance-table">
-    <thead><tr><th scope="col">开始</th><th scope="col">课程</th><th scope="col">到课人数</th><th scope="col">标注</th><th scope="col">操作</th></tr></thead>
-    <tbody>${rows.map(row => `<tr><td>${row.start || '—'}</td><td>${html(row.title)}${row.record?.note ? `<small class="record-note">${html(row.record.note)}</small>` : ''}</td>
-      <td>${row.record?.count ?? '—'}</td><td>${row.record ?
-        (row.record.source === 'import' ? row.record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : row.record.sessionId ? '已登记' : '手动补录') : '待填写'}</td>
-      <td>${button(row.record ? '修改' : '填写','attendance-edit','quiet small',`data-key="${html(row.key)}" aria-label="${html((row.record ? '修改 ' : '填写 ') + row.title + ' ' + row.start)}"`)}</td></tr>`).join('')}</tbody>
-    </table></div>` : empty(loadMessage) + (archiveError || months.get(month)?.error ? button('重新加载课表','retry','quiet') : '')}</section>${attendanceSummary()}`;
+      <span role="status"></span>
+      ${button('撤销修改','attendance-reset','quiet small','disabled')}
+      <button type="submit" class="button" disabled>一起保存</button>
+    </div></form>` : empty(loadMessage) + (archiveError || months.get(month)?.error ? button('重新加载课表','retry','quiet') : '')}</section>${attendanceSummary()}`;
 }
 
-function updateAttendanceForm(key) {
-  attendance.choice = key;
-  const form = page.querySelector('#attendance-entry');
-  if (!form) return;
-  const value = dailyAttendanceRows().find(row => row.key === key)?.record?.count ?? '';
-  form.elements.count.defaultValue = value;
-  form.elements.count.value = value;
-  form.querySelector('button[type="submit"]').disabled = !key;
-  form.querySelector('.form-error').textContent = '';
+function updateAttendanceBatch(form) {
+  const drafts = attendanceDrafts.get(form.dataset.scope);
+  let pending = 0;
+  let invalid = false;
+  for (const input of form.querySelectorAll('.entry-count')) {
+    const edit = drafts?.get(input.dataset.key);
+    const label = input.nextElementSibling;
+    const conflict = edit && edit.original !== input.dataset.saved;
+    const bad = input.value.trim() && attendanceCount(input.value) === null;
+    if (edit) pending++;
+    if (bad || conflict) invalid = true;
+    input.disabled = savingAttendance;
+    input.setAttribute('aria-invalid',String(Boolean(bad || conflict)));
+    input.closest('tr').classList.toggle('modified',Boolean(edit));
+    label.textContent = conflict ? '已更新为 ' + (input.dataset.saved || '空') : bad ? '人数无效' :
+      edit ? '待保存' : label.dataset.label;
+  }
+  const missing = pending !== (drafts?.size ?? 0);
+  form.querySelector('.form-error').textContent = missing ? '有课程已变更，请核对课表后撤销修改并重新填写。' :
+    invalid ? '请检查标红的行。人数应为 0 至 1000000 的整数。若记录有更新，请核对后重新输入。' : '';
+  form.querySelector('[role="status"]').textContent = pending ? pending + ' 节待保存' : '暂无修改';
+  form.querySelector('[data-action="attendance-reset"]').disabled = savingAttendance || !drafts?.size;
+  const submit = form.querySelector('[type="submit"]');
+  submit.disabled = savingAttendance || invalid || missing || !pending;
+  submit.textContent = savingAttendance ? '正在保存…' : '一起保存';
 }
 
-function selectAttendance(key) {
-  const form = page.querySelector('#attendance-entry');
-  if (!form) return;
-  form.elements.course.value = key;
-  updateAttendanceForm(key);
-  form.elements.count.focus();
+function draftCount(input) {
+  const scope = input.form.dataset.scope;
+  const drafts = attendanceDrafts.get(scope) ?? new Map();
+  const {key,saved} = input.dataset;
+  const value = input.value.trim();
+  if (!value || String(attendanceCount(value)) === saved) drafts.delete(key);
+  else drafts.set(key,{value,original:saved});
+  if (drafts.size) attendanceDrafts.set(scope,drafts);
+  else attendanceDrafts.delete(scope);
 }
+
+window.addEventListener('beforeunload', event => {
+  if (attendanceDrafts.size) {
+    event.preventDefault();
+    event.returnValue = true;
+  }
+});
 
 function saveAttendance(row, count) {
   const record = {...row, count, id:row.id ?? id()};
@@ -808,12 +843,7 @@ function render() {
   const action = current?.dataset.action;
   const value = current?.dataset.value;
   const key = current?.dataset.key;
-  const attendanceForm = page.querySelector('#attendance-entry');
-  const attendanceDraft = attendanceForm && attendanceForm.dataset.day === attendance.day &&
-    attendanceForm.dataset.store === attendance.store && attendanceForm.elements.course.value === attendance.choice
-    ? {value:attendanceForm.elements.count.value,
-      dirty:attendanceForm.elements.count.value !== attendanceForm.elements.count.defaultValue,
-      focus:attendanceForm.contains(current) ? current.name : null} : null;
+  const focusedCount = current?.matches('.entry-count') && current.form.dataset.scope === attendanceScope();
   const scrollPositions = new Map([...page.querySelectorAll('[data-calendar-scroll]')].map(element =>
     [element.dataset.calendarScroll,element.scrollLeft]));
   workspaceControls();
@@ -825,11 +855,13 @@ function render() {
     const saved = scrollPositions.get(element.dataset.calendarScroll);
     if (saved !== undefined) element.scrollLeft = saved;
   }
-  if (attendanceDraft && active === 'attendance') {
-    const form = page.querySelector('#attendance-entry');
-    if (form?.elements.course.value === attendance.choice) {
-      if (attendanceDraft.dirty) form.elements.count.value = attendanceDraft.value;
-      if (attendanceDraft.focus) form.elements[attendanceDraft.focus]?.focus({preventScroll:true});
+  const form = page.querySelector('#attendance-entry');
+  if (form) {
+    updateAttendanceBatch(form);
+    if (focusedCount) {
+      const input = [...form.querySelectorAll('.entry-count')].find(item => item.dataset.key === key);
+      input?.focus({preventScroll:true});
+      input?.setSelectionRange(current.selectionStart,current.selectionEnd);
     }
   }
   if (action && !dialog.open) {
@@ -1141,7 +1173,12 @@ document.addEventListener('click', event => {
     case 'shift-guide': toast(shiftLabel(shiftGuides[Number(key)])); break;
     case 'attendance-shift': setAttendanceDay(addDays(attendance.day, Number(value))); break;
     case 'attendance-period': attendance.period = value; render(); break;
-    case 'attendance-edit': selectAttendance(key); break;
+    case 'attendance-reset':
+      if (confirm('撤销当前门店当天尚未保存的人数修改？')) {
+        attendanceDrafts.delete(attendanceScope());
+        render();
+      }
+      break;
     case 'attendance-manual': manualAttendance(); break;
     case 'attendance-import': importAttendance(); break;
     case 'attendance-template': {
@@ -1190,18 +1227,85 @@ document.addEventListener('click', event => {
   }
 });
 
-document.addEventListener('submit', event => {
-  if (event.target.id !== 'attendance-entry') return;
+page.addEventListener('input', event => {
+  if (!event.target.matches('.entry-count')) return;
+  draftCount(event.target);
+  updateAttendanceBatch(event.target.form);
+});
+
+page.addEventListener('focusout', event => {
+  const input = event.target;
+  if (input.matches('.entry-count') && !input.value.trim()) input.value = input.dataset.saved;
+});
+
+page.addEventListener('keydown', event => {
+  const input = event.target;
+  if (!input.matches('.entry-count') || event.key !== 'Enter' || event.isComposing) return;
   event.preventDefault();
-  const form = event.target;
-  const row = dailyAttendanceRows().find(item => item.key === form.elements.course.value);
-  const count = attendanceCount(form.elements.count.value);
-  if (!row || count === null) {
-    form.querySelector('.form-error').textContent = '请选择课程并填写非负整数。';
+  const fields = [...input.form.querySelectorAll('.entry-count')];
+  const next = fields[fields.indexOf(input) + (event.shiftKey ? -1 : 1)];
+  if (next) { next.focus(); next.select(); }
+  else if (!event.shiftKey) input.form.querySelector('[type="submit"]').focus();
+});
+
+page.addEventListener('paste', event => {
+  const input = event.target;
+  if (!input.matches('.entry-count') || !event.clipboardData) return;
+  const text = event.clipboardData.getData('text/plain').normalize('NFKC').replace(/\r\n?/g,'\n').replace(/\n$/,'');
+  event.preventDefault();
+  const fields = [...input.form.querySelectorAll('.entry-count')];
+  const start = fields.indexOf(input);
+  const values = text.includes('\n') ? text.split('\n') : /[\t,、]/.test(text) ? text.split(/[\t,、]/) : text.trim().split(/ +/);
+  const error = input.form.querySelector('.form-error');
+  if (values.length > fields.length - start) {
+    error.textContent = '粘贴的人数超过剩余课程行数，请检查起始位置。';
     return;
   }
-  saveAttendance({store:attendance.store,day:attendance.day,title:row.title,start:row.start,sessionId:row.sessionId,
-    note:row.record?.note ?? '',source:row.record?.source ?? 'manual'}, count);
+  if (values.some(value => value.trim() && attendanceCount(value) === null)) {
+    error.textContent = '请只粘贴一行或一列非负整数。此次粘贴未生效。';
+    return;
+  }
+  values.forEach((value, i) => {
+    if (!value.trim()) return;
+    const field = fields[start+i];
+    field.value = value.trim();
+    draftCount(field);
+  });
+  updateAttendanceBatch(input.form);
+});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  if (form.id !== 'attendance-entry') return;
+  event.preventDefault();
+  updateAttendanceBatch(form);
+  if (form.querySelector('[type="submit"]').disabled) return;
+  const scope = form.dataset.scope;
+  const drafts = attendanceDrafts.get(scope);
+  const rows = new Map(dailyAttendanceRows().map(row => [row.key,row]));
+  let next = workspace.attendance;
+  for (const [key,edit] of drafts) {
+    const row = rows.get(key);
+    if (!row || String(row.record?.count ?? '') !== edit.original) {
+      render();
+      toast('课表或人数有变化，请核对后重试。');
+      return;
+    }
+    const record = {id:row.record?.id ?? id(),day:attendance.day,store:attendance.store,
+      title:row.title,start:row.start,sessionId:row.sessionId,count:attendanceCount(edit.value),
+      note:row.record?.note ?? '',source:row.record?.source ?? 'manual'};
+    next = replaceRecord(next,row.record,record);
+  }
+  savingAttendance = true;
+  updateAttendanceBatch(form);
+  try {
+    if (await change({...workspace,attendance:next},`已保存 ${drafts.size} 节课的到课人数`)) {
+      attendanceDrafts.delete(scope);
+    }
+  } finally {
+    savingAttendance = false;
+    if (page.querySelector('#attendance-entry')) render();
+  }
 });
 
 document.addEventListener('change', event => {
@@ -1209,10 +1313,8 @@ document.addEventListener('change', event => {
   if (changed === 'attendance-date' && dateValid(event.target.value)) setAttendanceDay(event.target.value);
   if (changed === 'attendance-store') {
     attendance.store = event.target.value;
-    attendance.choice = '';
     render();
   }
-  if (changed === 'attendance-course') updateAttendanceForm(event.target.value);
   if ((changed === 'compare-date' || changed === 'plan-date') && dateValid(event.target.value)) {
     (changed === 'compare-date' ? compare : planner).day = monday(event.target.value);
     render();
