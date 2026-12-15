@@ -534,10 +534,10 @@ function dailyAttendanceRows({day,store} = attendance) {
 }
 
 const reportDefaults = () => ({
-  period:'week',anchor:'',from:'',to:'',course:'',weekday:'',slot:'',metric:'total',sort:'total',view:'rank'
+  period:'week',anchor:'',from:'',to:'',course:'',weekday:'',slot:'',metric:'average',sort:'average',view:'rank'
 });
 const report = reportDefaults();
-const metrics = [['total','到课人次'],['average','场均人数'],['sessions','已登记场次']];
+const metrics = [['average','场均人数'],['total','到课人次'],['sessions','已登记场次']];
 const fmt = n => n.toLocaleString('zh-CN');
 function reportRange() {
   const anchor = report.anchor || attendance.day;
@@ -641,9 +641,9 @@ function attendanceSummary() {
       <span>${from} 至 ${to}</span>
       ${button('›','report-shift','secondary small','aria-label="下个统计周期" data-value="1"')}`;
   const cards = [
+    ['场均人数',summary.average?.toFixed(1),'人','中位数 '+(stats.median ?? '—')+' 人'],
     ['到课人次',fmt(summary.total),'人次',ranking.length+' 门课程'],
     ['已登记场次',fmt(summary.sessions),'场',stats.dates+' 天有记录'],
-    ['场均人数',summary.average?.toFixed(1),'人','中位数 '+(stats.median ?? '—')+' 人'],
     ['零人场次',stats.zero,'场','占已登记场次 '+(100*stats.zero/(summary.sessions||1)).toFixed(1)+'%']
   ];
   return `<section class="panel aa-report" id="aa-report" tabindex="-1">
