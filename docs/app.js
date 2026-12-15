@@ -743,19 +743,12 @@ window.addEventListener('beforeunload', event => {
   }
 });
 
-function saveAttendance(row, count) {
-  const record = {...row, count, id:row.id ?? id()};
-  const existing = linkedRecord(workspace.attendance,record);
-  if (existing) record.id = existing.id;
-  return change({...workspace,attendance:replaceRecord(workspace.attendance,existing,record)},'到课人数已保存');
-}
-
-function setupCoursePicker() {
-  const box = dialog.querySelector('.course-picker');
+function setupCoursePicker(row) {
+  const box = row.querySelector('.course-picker');
   const input = box.querySelector('input');
   const toggle = box.querySelector('button');
   const list = box.querySelector('[role=listbox]');
-  const start = dialog.querySelector('[name=start]');
+  const start = row.querySelector('[name=start]');
   let active = -1;
   let results = [];
   function close() {
@@ -771,7 +764,7 @@ function setupCoursePicker() {
     input.removeAttribute('aria-activedescendant');
     input.setAttribute('aria-expanded','true');
     list.innerHTML = results.length ? results.map((title,i) =>
-      `<div role="option" id="course-name-${i}" data-index="${i}" aria-selected="false">${html(title)}</div>`).join('') :
+      `<div role="option" id="${list.id}-${i}" data-index="${i}" aria-selected="false">${html(title)}</div>`).join('') :
       '<div class="course-empty">没有匹配的课程，可以直接使用输入的名称。</div>';
     list.hidden = false;
     list.scrollTop = 0;
@@ -834,31 +827,64 @@ function setupCoursePicker() {
 
 function manualAttendance() {
   const {day,store} = attendance;
-  openDialog('补录课程', `<p class="status-text">${html(storeOf(store).name)} · ${day}</p>` +
-    `<div class="field course-picker">
-      <label for="course-name">课程名称</label>
-      <div class="course-name-box">
-        <input id="course-name" name="title" required maxlength="300" autocomplete="off"
-          role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="course-names"
-          placeholder="选择已有课程，或输入任意关键词">
-        <button type="button" tabindex="-1" aria-label="展开或收起课程列表" aria-controls="course-names">⌄</button>
-        <div id="course-names" role="listbox" aria-label="已有课程" hidden></div>
+  let serial = 0;
+  function rowMarkup() {
+    const key = ++serial;
+    return `<div class="extra-course">
+      <div class="field course-picker">
+        <label for="course-${key}">课程名称</label>
+        <div class="course-name-box">
+          <input id="course-${key}" name="title" maxlength="300" autocomplete="off"
+            role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="names-${key}"
+            placeholder="选择课程或输入关键词">
+          <button type="button" tabindex="-1" aria-label="展开或收起课程列表" aria-controls="names-${key}">⌄</button>
+          <div id="names-${key}" class="course-names" role="listbox" aria-label="已有课程" hidden></div>
+        </div>
       </div>
-    </div>` +
-    field('开始时间（24 小时制，可留空）','start','','text','inputmode="numeric" autocomplete="off" placeholder="例如 19:30，也可输入 1930"') +
-    field('实际到课人数','count','','number','required min="0" max="1000000" step="1" inputmode="numeric"') +
-    textarea('备注','note','',1500), data => {
-      const start = manualTime(data.get('start'));
-      if (start === null) throw Error('请使用 24 小时制，例如 09:30 或 19:30。');
-      const draft = {day,store,title:required(data,'title','请填写课程名称。'),start,
-        note:data.get('note').trim(),sessionId:null,source:'manual'};
-      const count = attendanceCount(data.get('count'));
-      if (count === null) throw Error('请输入非负整数。');
-      const match = matchAttendance(draft,attendanceCourses(day,store));
-      if (match.mode !== 'historical') throw Error('这门课已在公开课表中，请回到当日列表选择具体场次。');
-      return saveAttendance(draft,count);
-    });
-  setupCoursePicker();
+      ${field('开始时间','start','','text','inputmode="numeric" autocomplete="off" placeholder="19:30"')}
+      ${field('到课人数','count','','number','min="0" max="1000000" step="1" inputmode="numeric"')}
+      ${field('备注','note','','text','maxlength="1500" placeholder="可留空"')}
+      <button type="button" class="button quiet remove-extra">移除</button>
+    </div>`;
+  }
+  openDialog('批量补录课程',`<p class="status-text">${html(storeOf(store).name)} · ${day} · 24 小时制，时间可留空。同名课程请填写不同的开始时间。</p>
+    <div class="extra-rows">${rowMarkup()}${rowMarkup()}${rowMarkup()}</div>
+    <button type="button" class="button secondary add-extra">＋ 添加一节</button>`,data => {
+    const entries = [];
+    const courses = attendanceCourses(day,store);
+    const titles = data.getAll('title');
+    const times = data.getAll('start');
+    const counts = data.getAll('count');
+    const notes = data.getAll('note');
+    for (const [i,name] of titles.entries()) {
+      const title = name.trim();
+      const note = notes[i].trim();
+      if (!title && !times[i].trim() && !counts[i] && !note) continue;
+      const start = manualTime(times[i]);
+      const count = attendanceCount(counts[i]);
+      const prefix = `第 ${i+1} 行，`;
+      if (!title || count === null) throw Error(prefix+'请填写课程名称和到课人数。');
+      if (start === null) throw Error(prefix+'请输入 24 小时制时间，例如 19:30。');
+      const record = {id:id(),day,store,title,start,count,note,sessionId:null,source:'manual'};
+      if (matchAttendance(record,courses).mode !== 'historical' || linkedRecord(workspace.attendance,record))
+        throw Error(prefix+'已有该场次，请在每日到课记录中修改。');
+      if (entries.some(item => courseTitleKey(item.title) === courseTitleKey(title) &&
+          (!start || !item.start || item.start === start))) throw Error(prefix+'与前面的课程重复，请核对开始时间。');
+      entries.push(record);
+    }
+    if (!entries.length) throw Error('请至少填写一节课。');
+    return change({...workspace,attendance:[...entries,...workspace.attendance]},`已补录 ${entries.length} 节课`);
+  },null,'一起保存');
+  const rows = dialog.querySelector('.extra-rows');
+  rows.querySelectorAll('.extra-course').forEach(setupCoursePicker);
+  rows.onclick = event => {
+    if (event.target.matches('.remove-extra')) event.target.closest('.extra-course').remove();
+  };
+  dialog.querySelector('.add-extra').onclick = () => {
+    rows.insertAdjacentHTML('beforeend',rowMarkup());
+    setupCoursePicker(rows.lastElementChild);
+    rows.lastElementChild.querySelector('input').focus();
+  };
 }
 
 function importAttendance() {

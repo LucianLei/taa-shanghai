@@ -306,11 +306,11 @@ dialog::backdrop{-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
 .course-name-box{position:relative;min-width:0}
 .course-picker .course-name-box input{display:block;width:100%;padding-right:42px}
 .course-name-box button{position:absolute;inset:0 0 0 auto;width:40px;border:0;background:none;color:var(--accent);font-size:20px;padding:0 0 6px}
-#course-names{position:absolute;z-index:3;top:calc(100% + 6px);left:0;right:0;max-height:min(218px,32dvh);overflow-y:auto;overscroll-behavior:contain;background:white;border:1px solid #b8d3f1;border-radius:12px;padding:4px;box-shadow:0 10px 26px #0b315b26}
-#course-names [role=option],.course-empty{padding:10px;border-radius:8px;line-height:1.4;overflow-wrap:anywhere}
-#course-names [role=option]{cursor:pointer}
-#course-names [role=option]:hover{background:var(--accent-bg)}
-#course-names [role=option][aria-selected=true]{background:var(--accent);color:white}
+.course-names{position:absolute;z-index:3;top:calc(100% + 6px);left:0;right:0;max-height:min(218px,32dvh);overflow-y:auto;overscroll-behavior:contain;background:white;border:1px solid #b8d3f1;border-radius:12px;padding:4px;box-shadow:0 10px 26px #0b315b26}
+.course-names [role=option],.course-empty{padding:10px;border-radius:8px;line-height:1.4;overflow-wrap:anywhere}
+.course-names [role=option]{cursor:pointer}
+.course-names [role=option]:hover{background:var(--accent-bg)}
+.course-names [role=option][aria-selected=true]{background:var(--accent);color:white}
 .course-empty{color:var(--muted)}
 @media(max-width:540px){dialog .field input,dialog .field textarea{font-size:16px;min-width:0}}
 
@@ -334,4 +334,16 @@ dialog::backdrop{-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
 @media(max-width:460px){
   .attendance-filter{grid-column:1/-1}
   .attendance-controls [data-action="attendance-manual"]{grid-column:1/-1}
+}
+
+dialog:has(.extra-rows){width:min(900px,calc(100% - 24px));max-height:92dvh;overflow:auto}
+.extra-course{display:grid;grid-template-columns:minmax(0,3fr) 105px 96px minmax(0,1.5fr) auto;gap:10px;align-items:end;padding:12px 0;border-top:1px solid var(--line)}
+.extra-course .field{min-width:0;margin:0}
+.extra-course input{min-width:0;width:100%}
+.extra-course:only-child .remove-extra{display:none}
+.extra-course .course-names{max-height:170px}
+@media(max-width:740px){
+  .extra-course{grid-template-columns:1fr 1fr auto}
+  .extra-course .course-picker{grid-column:1/-1}
+  .extra-course .field:nth-child(4){grid-column:1/3}
 }
