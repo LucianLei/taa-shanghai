@@ -25,8 +25,8 @@ const teamDiscussion = cloudScope === 'team' && Boolean(member);
 const phonePlanner = matchMedia('(max-width: 680px), (pointer: coarse) and (max-width: 950px) and (max-height: 550px)');
 const workspaceLabel = cloudScope === 'personal' ? '个人工作区' : '团队工作区';
 const root = new URL('./data/', location.href);
-const colors = ['#5a3dcc','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
-const tints = ['#ede7ff','#ddf4ed','#ffebdc','#e3efff','#f9e2ef','#e9f4dc','#faf0d6','#ece7fa'];
+const colors = ['#007aff','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
+const tints = ['#dceeff','#ddf4ed','#ffebdc','#e3efff','#f9e2ef','#e9f4dc','#faf0d6','#ece7fa'];
 const shiftGuides = [
   {start:'09:45',end:'18:45'},
   {start:'11:00',end:'20:00'},
