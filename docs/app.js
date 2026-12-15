@@ -1,3 +1,4 @@
+import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
 import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=team-ideas';
 import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance } from './attendance-data.js';
@@ -24,7 +25,6 @@ const teamDiscussion = cloudScope === 'team' && Boolean(member);
 const phonePlanner = matchMedia('(max-width: 680px), (pointer: coarse) and (max-width: 950px) and (max-height: 550px)');
 const workspaceLabel = cloudScope === 'personal' ? '个人工作区' : '团队工作区';
 const root = new URL('./data/', location.href);
-const weekdays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
 const colors = ['#5a3dcc','#007875','#aa4e18','#3165ab','#a93672','#35672b','#8b5818','#685597'];
 const tints = ['#ede7ff','#ddf4ed','#ffebdc','#e3efff','#f9e2ef','#e9f4dc','#faf0d6','#ece7fa'];
 const shiftGuides = [
@@ -42,8 +42,6 @@ const parseTime = value => Number(value.slice(0, 2)) * 60 + Number(value.slice(3
 const clock = mins => [Math.floor(mins / 60), mins % 60].map(x => String(x).padStart(2, '0')).join(':');
 const duration = item => parseTime(item.end) - parseTime(item.start);
 const shortDate = date => date.slice(5).replace('-', '/');
-const weekdayOf = day => (new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7;
-const courseTitleKey = title => title.normalize('NFKC').toLowerCase().replace(/[\s\p{P}\p{Cf}]/gu,'');
 const isFocusedCourse = item => focusedCourse && !item.removed && item.store === focusedCourse.store &&
   courseTitleKey(item.title) === focusedCourse.titleKey;
 const displayDate = value => value.replace('T', ' ').slice(0, 16);
@@ -70,7 +68,7 @@ let lastArchiveCheck = 0;
 const months = new Map();
 const compare = { day: monday(shanghaiDate()), span: 14, stores: ['R705', 'R678'], layout: 'side' };
 const planner = { day: monday(shanghaiDate()), span: 7 };
-const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705', period: 'week'};
+const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705'};
 const attendanceDrafts = new Map();
 const attendanceScope = () => attendance.store + '/' + attendance.day;
 let savingAttendance = false;
@@ -493,6 +491,7 @@ function attendanceCourses(day, store, includeRemoved = false) {
 
 function setAttendanceDay(day) {
   attendance.day = day;
+  report.anchor = '';
   render();
   refreshData();
 }
@@ -521,38 +520,145 @@ function dailyAttendanceRows() {
   return rows.sort((a,b) => (a.start || '99:99').localeCompare(b.start || '99:99') || a.title.localeCompare(b.title,'zh'));
 }
 
-function attendanceSummary() {
-  const {day,store,period} = attendance;
-  const from = monday(day);
-  const end = addDays(from,7);
-  const records = workspace.attendance.filter(row => row.store === store && (
-    period === 'all' || (period === 'month' ? row.day.slice(0,7) === day.slice(0,7) : row.day >= from && row.day < end)));
-  const courses = new Map();
-  let total = 0;
-  for (const row of records) {
-    const stats = courses.get(row.title) ?? {count:0,total:0};
-    stats.count++;
-    stats.total += row.count;
-    total += row.count;
-    courses.set(row.title,stats);
+const reportDefaults = () => ({
+  period:'week',anchor:'',from:'',to:'',course:'',weekday:'',slot:'',metric:'total',sort:'total',view:'rank'
+});
+const report = reportDefaults();
+const metrics = [['total','到课人次'],['average','场均人数'],['sessions','已登记场次']];
+const fmt = n => n.toLocaleString('zh-CN');
+function reportRange() {
+  const anchor = report.anchor || attendance.day;
+  if (report.period === 'all') return {from:'',to:''};
+  if (report.period === 'custom') return {from:report.from,to:report.to};
+  if (report.period === 'month') {
+    const from = anchor.slice(0,7) + '-01';
+    return {from,to:addDays(addDays(from,32).slice(0,7)+'-01',-1)};
   }
-  const range = period === 'all' ? '全部日期' : period === 'month' ? day.slice(0,7) : `${from} 至 ${addDays(end,-1)}`;
-  return `<section class="panel"><div class="panel-head"><div><h2>到课人数汇总</h2><p class="status-text">${range}</p></div>
-    <div class="chips">${[['week','本周'],['month','本月'],['all','全部']].map(([value,label]) =>
-      chip(label,'attendance-period',period === value,`data-value="${value}"`)).join('')}</div></div>
-    ${records.length ? `<div class="attendance-totals"><b>${total} 人次</b><span>${records.length} 场已记录 · 场均 ${(total/records.length).toFixed(1)} 人</span></div>
-    <div class="scroll" tabindex="0" role="region" aria-label="各课程到课人数统计"><table class="table"><thead><tr>
-    <th scope="col">课程</th><th scope="col">已记录场次</th><th scope="col">到课人次</th><th scope="col">场均</th></tr></thead>
-    <tbody>${[...courses].sort((a,b) => b[1].total - a[1].total).map(([title, stats]) => `<tr><td>${html(title)}</td>
-      <td>${stats.count}</td><td>${stats.total}</td><td>${(stats.total/stats.count).toFixed(1)}</td></tr>`).join('')}</tbody></table></div>` :
-    empty('这个时段暂无到课记录。')}`
-    + '</section>';
+  const from = monday(anchor);
+  return {from,to:addDays(from,6)};
+}
+
+function reportSelect(field,label,options) {
+  return `<label>${label}<select class="date-control" data-report="${field}">${options.map(([value,name]) =>
+    `<option value="${html(value)}" ${report[field] === value ? 'selected' : ''}>${html(name)}</option>`).join('')}</select></label>`;
+}
+
+function reportChips(action,selected,choices) {
+  return `<div class="chips">${choices.map(([value,label]) =>
+    chip(label,action,selected === value,`data-value="${value}"`)).join('')}</div>`;
+}
+
+function reportCharts(stats,from) {
+  const {metric,period} = report;
+  const name = metrics.find(([key]) => key === metric)[1];
+  const value = group => !group.sessions ? '—' : metric === 'average' ? group.average.toFixed(1) : fmt(group[metric]);
+  const scale = list => Math.max(1,...list.map(group => group[metric] ?? 0));
+  const height = (group,maximum) => group[metric] > 0 ? Math.max(1,100*group[metric]/maximum) : 0;
+  const detail = group => group.sessions ? `${group.sessions} 场 · ${fmt(group.total)} 人次 · 场均 ${group.average.toFixed(1)} 人` : '无符合条件的记录';
+  const dailyMax = scale(stats.days);
+  const timeMax = scale(stats.periods);
+  const dayBars = stats.days.map((group,i) => {
+    const date = period === 'week' ? shortDate(addDays(from,i)) : '';
+    const tooltip = weekdays[i]+' '+date+' · '+detail(group);
+    return `<div class="aa-day" role="img" aria-label="${tooltip}" title="${tooltip}">
+      <div class="aa-plot"><div class="aa-bar" style="height:${height(group,dailyMax)}%"><b>${value(group)}</b></div></div>
+      <strong>${weekdays[i]}</strong>${date ? `<small>${date}</small>` : ''}
+      <small>${group.sessions ? group.sessions+' 场' : '—'}</small></div>`;
+  }).join('');
+  const timeBars = stats.periods.map((group,i) => {
+    if (i === 4 && !group.sessions) return '';
+    const tooltip = slots[i]+' · '+detail(group);
+    return `<div class="aa-slot" role="img" aria-label="${tooltip}" title="${tooltip}">
+      <span>${slots[i]}</span><div><i style="width:${height(group,timeMax)}%"></i></div>
+      <b>${value(group)}</b><small>${group.sessions ? group.sessions+' 场' : '—'}</small></div>`;
+  }).join('');
+  return `<div class="aa-chart-head"><h3>到课分布</h3>${reportChips('report-metric',metric,metrics)}</div>
+    <div class="aa-charts">
+      <section><h3>${period === 'week' ? '每日' : '按星期汇总'} · ${name}</h3>
+        <div class="aa-week">${dayBars}</div></section>
+      <section><h3>按开课时段 · ${name}</h3><div class="aa-times">${timeBars}</div></section>
+    </div>
+    <p class="aa-note">仅统计已保存的场次。0 表示无人到课，— 表示没有符合条件的记录。时段按开课时间划分，包含起点、不含终点。</p>`;
+}
+
+function reportRanking(ranking) {
+  const matrix = report.view === 'matrix';
+  const max = Math.max(1,...ranking.map(row => Math.max(...row.days.map(day => day.average ?? 0))));
+  const columns = matrix ? weekdays.map(label => `<th scope="col">${label}</th>`).join('') :
+    '<th scope="col">已登记</th><th scope="col">到课人次</th><th scope="col">场均</th><th scope="col">场均最高的星期</th><th scope="col">单场最高</th>';
+  const rows = ranking.map(group => {
+    const best = bestDays(group.days);
+    const observed = group.days.filter(day => day.sessions).length;
+    const peak = group.peak;
+    const name = `<th scope="row"><button type="button" class="aa-title" data-action="report-course"
+      data-key="${html(group.key)}" aria-pressed="${report.course === group.key}">${html(group.title)}</button></th>`;
+    if (matrix) {
+      return `<tr>${name}${group.days.map(day => day.sessions ?
+        `<td><div class="aa-heat" style="--density:${(day.average / max * 0.27).toFixed(3)}">${day.average.toFixed(1)}
+          <small>${day.sessions} 场</small></div></td>` : '<td>—</td>').join('')}</tr>`;
+    }
+    const lead = observed === 1 ? '仅'+weekdays[best[0]]+'有记录' :
+      best.length === observed ? '各日持平' : best.map(day => weekdays[day]).join('、');
+    const samples = best.reduce((sum,i) => sum + group.days[i].sessions,0);
+    return `<tr>${name}<td>${group.sessions} 场</td><td>${fmt(group.total)}</td><td>${group.average.toFixed(1)}</td>
+      <td class="aa-best"><strong>${lead}</strong><small>场均 ${group.days[best[0]].average.toFixed(1)} 人 · ${best.length>1 ? '合计 ' : ''}${samples} 场</small></td>
+      <td>${fmt(peak.count)} 人<small>${peak.day} ${weekdays[weekdayOf(peak.day)]} ${peak.start}</small></td></tr>`;
+  }).join('');
+  return `<div class="aa-chart-head">${reportChips('report-view',report.view,[['rank','课程排行'],['matrix','星期热力图']])}
+    ${reportSelect('sort','排序',metrics.map(([key,label]) => [key,label+'从高到低']))}</div>
+    <p class="aa-note">${matrix ? '每格上方是场均人数，下方是登记场次。颜色越深，场均越高。' :
+      '最受欢迎的星期按同一课程的场均人数比较。仅有一两场时，建议扩大日期范围。单场最高并列时显示最近一次。'}点击课程名可单独分析。</p>
+    <div class="scroll" role="region" tabindex="0" aria-label="${matrix ? '课程星期热力图' : '课程到课排行'}">
+      <table class="table aa-table ${matrix ? 'aa-matrix' : ''}"><thead><tr><th scope="col">课程</th>${columns}</tr></thead>
+      <tbody>${rows}</tbody></table></div>`;
+}
+
+function attendanceSummary() {
+  const {store} = attendance;
+  const {from,to} = reportRange();
+  const stats = attendanceReport(workspace.attendance,{...report,from,to,store});
+  const {summary,ranking,titles} = stats;
+  const courses = [...titles].sort((a,b) => a[1].localeCompare(b[1],'zh'));
+  if (report.course && !titles.has(report.course)) courses.push([report.course,'此课程暂无记录']);
+  const when = report.period === 'custom' ?
+    `<label>开始日期<input type="date" class="date-control" data-report="from" value="${from}"></label>
+     <label>结束日期<input type="date" class="date-control" data-report="to" value="${to}"></label>` :
+    !from ? '<span>全部日期</span>' :
+    `${button('‹','report-shift','secondary small','aria-label="上个统计周期" data-value="-1"')}
+      <span>${from} 至 ${to}</span>
+      ${button('›','report-shift','secondary small','aria-label="下个统计周期" data-value="1"')}`;
+  const cards = [
+    ['到课人次',fmt(summary.total),'人次',ranking.length+' 门课程'],
+    ['已登记场次',fmt(summary.sessions),'场',stats.dates+' 天有记录'],
+    ['场均人数',summary.average?.toFixed(1),'人','中位数 '+(stats.median ?? '—')+' 人'],
+    ['零人场次',stats.zero,'场','占已登记场次 '+(100*stats.zero/(summary.sessions||1)).toFixed(1)+'%']
+  ];
+  return `<section class="panel aa-report" id="aa-report" tabindex="-1">
+    <div class="panel-head"><h2>到课人数汇总 <span>${storeLabel(store)}</span></h2>
+      ${reportChips('attendance-period',report.period,[['week','按周'],['month','按月'],['all','全部'],['custom','自定义']])}</div>
+    <div class="aa-range">${when}${button('重置筛选','report-reset','quiet small')}</div>
+    <div class="aa-filters">
+      ${reportSelect('course','课程',[['','全部课程'],...courses])}
+      ${reportSelect('weekday','星期',[['','全部日期类型'],['work','周一至周五'],['weekend','周末'],...weekdays.map((label,i) => [String(i),label])])}
+      ${reportSelect('slot','开课时段',[['','全部时段'],...slots.map((label,i) => [String(i),label])])}
+    </div>
+    ${!summary.sessions ? empty(from > to ? '开始日期应早于或等于结束日期。' :
+      '当前筛选下没有已登记的场次。可以切换到「全部」或重置筛选。') :
+      `<div class="aa-kpis">${cards.map(([label,value,unit,note]) => `<div><span>${label}</span><strong>${value}<em>${unit}</em></strong><small>${note}</small></div>`).join('')}</div>
+        ${reportCharts(stats,from)}${reportRanking(ranking)}`}
+  </section>`;
+}
+
+function showReport() {
+  const section = document.getElementById('aa-report');
+  section?.focus({preventScroll:true});
+  section?.scrollIntoView({block:'start'});
 }
 
 function attendancePage() {
   const {day,store} = attendance;
   const intro = heading('课程统计','直接填写到课人数，完成后一起保存。',`<div class="chips">
-    ${button('下载 CSV 模板','attendance-template')}${button('导入历史记录','attendance-import','primary')}</div>`);
+    ${button('查看分析 ↓','report-open')}${button('下载 CSV 模板','attendance-template')}${button('导入历史记录','attendance-import','primary')}</div>`);
   const rows = dailyAttendanceRows();
   const drafts = attendanceDrafts.get(attendanceScope());
   const month = day.slice(0,7);
@@ -1172,7 +1278,31 @@ document.addEventListener('click', event => {
     case 'schedule-export': scheduleExport(key ?? compare.stores[0]); break;
     case 'shift-guide': toast(shiftLabel(shiftGuides[Number(key)])); break;
     case 'attendance-shift': setAttendanceDay(addDays(attendance.day, Number(value))); break;
-    case 'attendance-period': attendance.period = value; render(); break;
+    case 'report-open': showReport(); break;
+    case 'attendance-period': {
+      const {from,to} = reportRange();
+      if (value === 'custom' && !report.from) {
+        report.from = from || monday(attendance.day);
+        report.to = to || addDays(report.from,6);
+      }
+      report.period = value;
+      render();
+      break;
+    }
+    case 'report-shift': {
+      const {from,to} = reportRange();
+      report.anchor = Number(value) < 0 ? addDays(from,-1) : addDays(to,1);
+      render();
+      break;
+    }
+    case 'report-reset': Object.assign(report,reportDefaults()); render(); break;
+    case 'report-metric': report.metric = value; render(); break;
+    case 'report-view': report.view = value; render(); break;
+    case 'report-course':
+      report.course = report.course === key ? '' : key;
+      render();
+      showReport();
+      break;
     case 'attendance-reset':
       if (confirm('撤销当前门店当天尚未保存的人数修改？')) {
         attendanceDrafts.delete(attendanceScope());
@@ -1309,10 +1439,22 @@ document.addEventListener('submit', async event => {
 });
 
 document.addEventListener('change', event => {
-  const {field: changed} = event.target.dataset;
+  const {field: changed,report:filter} = event.target.dataset;
+  if (filter && Object.hasOwn(report,filter)) {
+    const value = event.target.value;
+    if (event.target.type === 'date' && !dateValid(value)) {
+      event.target.value = report[filter];
+      return;
+    }
+    report[filter] = value;
+    render();
+    page.querySelector('[data-report="' + filter + '"]')?.focus({preventScroll:true});
+    return;
+  }
   if (changed === 'attendance-date' && dateValid(event.target.value)) setAttendanceDay(event.target.value);
   if (changed === 'attendance-store') {
     attendance.store = event.target.value;
+    report.course = '';
     render();
   }
   if ((changed === 'compare-date' || changed === 'plan-date') && dateValid(event.target.value)) {
