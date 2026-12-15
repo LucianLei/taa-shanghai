@@ -71,7 +71,21 @@ const planner = { day: monday(shanghaiDate()), span: 7 };
 const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705'};
 const attendanceDrafts = new Map();
 const attendanceScope = () => attendance.store + '/' + attendance.day;
-let savingAttendance = false;
+let savingAttendance = null;
+const saveTimers = new Map();
+const attendanceStatus = new Map();
+
+function scheduleAttendance(scope,delay=1500) {
+  clearTimeout(saveTimers.get(scope));
+  saveTimers.delete(scope);
+  if (attendanceDrafts.has(scope)) saveTimers.set(scope,setTimeout(() => saveCounts(scope),delay));
+}
+window.addEventListener('online',() => {
+  for (const scope of attendanceDrafts.keys()) scheduleAttendance(scope,0);
+});
+document.addEventListener('visibilitychange',() => {
+  if (document.hidden) for (const scope of [...saveTimers.keys()]) saveCounts(scope);
+});
 let flowMode = 'list';
 let ideaFilter = '';
 let catalogFilter = '';
@@ -504,8 +518,7 @@ function linkedRecord(records, row) {
       attendanceIdentity({...record, sessionId:null}) === historical);
 }
 
-function dailyAttendanceRows() {
-  const {day,store} = attendance;
+function dailyAttendanceRows({day,store} = attendance) {
   const saved = workspace.attendance.filter(row => row.day === day && row.store === store);
   const shown = new Set();
   const rows = attendanceCourses(day,store,true).flatMap(course => {
@@ -657,7 +670,7 @@ function showReport() {
 
 function attendancePage() {
   const {day,store} = attendance;
-  const intro = heading('课程统计','直接填写到课人数，完成后一起保存。',`<div class="chips">
+  const intro = heading('课程统计','填写或粘贴到课人数，停止输入 1.5 秒后自动保存。',`<div class="chips">
     ${button('查看分析 ↓','report-open')}${button('下载 CSV 模板','attendance-template')}${button('导入历史记录','attendance-import','primary')}</div>`);
   const rows = dailyAttendanceRows();
   const drafts = attendanceDrafts.get(attendanceScope());
@@ -694,12 +707,14 @@ function attendancePage() {
       <p class="form-error" role="alert"></p>
       <span role="status"></span>
       ${button('撤销修改','attendance-reset','quiet small','disabled')}
-      <button type="submit" class="button" disabled>一起保存</button>
+      <button type="submit" class="button" disabled>立即保存</button>
     </div></form>` : empty(loadMessage) + (archiveError || months.get(month)?.error ? button('重新加载课表','retry','quiet') : '')}</section>${attendanceSummary()}`;
 }
 
 function updateAttendanceBatch(form) {
-  const drafts = attendanceDrafts.get(form.dataset.scope);
+  const scope = form.dataset.scope;
+  const saving = savingAttendance?.scope === scope;
+  const drafts = attendanceDrafts.get(scope);
   let pending = 0;
   let invalid = false;
   for (const input of form.querySelectorAll('.entry-count')) {
@@ -709,7 +724,6 @@ function updateAttendanceBatch(form) {
     const bad = input.value.trim() && attendanceCount(input.value) === null;
     if (edit) pending++;
     if (bad || conflict) invalid = true;
-    input.disabled = savingAttendance;
     input.setAttribute('aria-invalid',String(Boolean(bad || conflict)));
     input.closest('tr').classList.toggle('modified',Boolean(edit));
     label.textContent = conflict ? '已更新为 ' + (input.dataset.saved || '空') : bad ? '人数无效' :
@@ -718,11 +732,13 @@ function updateAttendanceBatch(form) {
   const missing = pending !== (drafts?.size ?? 0);
   form.querySelector('.form-error').textContent = missing ? '有课程已变更，请核对课表后撤销修改并重新填写。' :
     invalid ? '请检查标红的行。人数应为 0 至 1000000 的整数。若记录有更新，请核对后重新输入。' : '';
-  form.querySelector('[role="status"]').textContent = pending ? pending + ' 节待保存' : '暂无修改';
-  form.querySelector('[data-action="attendance-reset"]').disabled = savingAttendance || !drafts?.size;
+  form.querySelector('[role="status"]').textContent = saving ? '正在保存…' :
+    invalid || missing ? '请核对后再保存' : attendanceStatus.get(scope) ||
+    (pending ? pending + ' 节待自动保存' : '已开启自动保存');
+  form.querySelector('[data-action="attendance-reset"]').disabled = saving || !drafts?.size;
   const submit = form.querySelector('[type="submit"]');
-  submit.disabled = savingAttendance || invalid || missing || !pending;
-  submit.textContent = savingAttendance ? '正在保存…' : '一起保存';
+  submit.disabled = saving || invalid || missing || !pending;
+  submit.textContent = saving ? '正在保存…' : '立即保存';
 }
 
 function draftCount(input) {
@@ -730,14 +746,17 @@ function draftCount(input) {
   const drafts = attendanceDrafts.get(scope) ?? new Map();
   const {key,saved} = input.dataset;
   const value = input.value.trim();
-  if (!value || String(attendanceCount(value)) === saved) drafts.delete(key);
+  attendanceStatus.delete(scope);
+  const sending = savingAttendance?.scope === scope && savingAttendance.drafts.has(key);
+  if (!value || (!sending && String(attendanceCount(value)) === saved)) drafts.delete(key);
   else drafts.set(key,{value,original:saved});
   if (drafts.size) attendanceDrafts.set(scope,drafts);
   else attendanceDrafts.delete(scope);
+  scheduleAttendance(scope);
 }
 
 window.addEventListener('beforeunload', event => {
-  if (attendanceDrafts.size) {
+  if (attendanceDrafts.size || savingAttendance) {
     event.preventDefault();
     event.returnValue = true;
   }
@@ -1428,6 +1447,8 @@ document.addEventListener('click', event => {
     case 'attendance-reset':
       if (confirm('撤销当前门店当天尚未保存的人数修改？')) {
         attendanceDrafts.delete(attendanceScope());
+        attendanceStatus.delete(attendanceScope());
+        scheduleAttendance(attendanceScope());
         render();
       }
       break;
@@ -1526,15 +1547,21 @@ page.addEventListener('paste', event => {
   updateAttendanceBatch(input.form);
 });
 
-document.addEventListener('submit', async event => {
-  const form = event.target;
-  if (form.id !== 'attendance-entry') return;
+document.addEventListener('submit', event => {
+  if (event.target.id !== 'attendance-entry') return;
   event.preventDefault();
-  updateAttendanceBatch(form);
-  if (form.querySelector('[type="submit"]').disabled) return;
-  const scope = form.dataset.scope;
-  const drafts = attendanceDrafts.get(scope);
-  const rows = new Map(dailyAttendanceRows().map(row => [row.key,row]));
+  saveCounts(event.target.dataset.scope);
+});
+
+async function saveCounts(scope) {
+  clearTimeout(saveTimers.get(scope));
+  saveTimers.delete(scope);
+  if (!attendanceDrafts.has(scope)) return;
+  if (savingAttendance || cloudWriting) return scheduleAttendance(scope,350);
+  const [store,day] = scope.split('/');
+  const drafts = new Map(attendanceDrafts.get(scope));
+  const rows = new Map(dailyAttendanceRows({store,day}).map(row => [row.key,row]));
+  if ([...drafts.values()].some(edit => attendanceCount(edit.value) === null)) return;
   let next = workspace.attendance;
   for (const [key,edit] of drafts) {
     const row = rows.get(key);
@@ -1543,22 +1570,35 @@ document.addEventListener('submit', async event => {
       toast('课表或人数有变化，请核对后重试。');
       return;
     }
-    const record = {id:row.record?.id ?? id(),day:attendance.day,store:attendance.store,
+    const record = {id:row.record?.id ?? id(),day,store,
       title:row.title,start:row.start,sessionId:row.sessionId,count:attendanceCount(edit.value),
       note:row.record?.note ?? '',source:row.record?.source ?? 'manual'};
     next = replaceRecord(next,row.record,record);
   }
-  savingAttendance = true;
-  updateAttendanceBatch(form);
+  savingAttendance = {scope,drafts};
+  const form = page.querySelector('#attendance-entry');
+  if (form) updateAttendanceBatch(form);
   try {
-    if (await change({...workspace,attendance:next},`已保存 ${drafts.size} 节课的到课人数`)) {
-      attendanceDrafts.delete(scope);
+    if (await change({...workspace,attendance:next},day+' · 已保存 '+drafts.size+' 节课')) {
+      const current = attendanceDrafts.get(scope);
+      for (const [key,edit] of drafts) {
+        const newer = current?.get(key);
+        if (!newer) continue;
+        if (attendanceCount(newer.value) === attendanceCount(edit.value)) current.delete(key);
+        else newer.original = String(attendanceCount(edit.value));
+      }
+      if (!current?.size) {
+        attendanceDrafts.delete(scope);
+        attendanceStatus.set(scope,cloud ? '已保存到云端' : '已保存到本机');
+      }
+    } else {
+      attendanceStatus.set(scope,'未保存，请重试');
     }
   } finally {
-    savingAttendance = false;
+    savingAttendance = null;
     if (page.querySelector('#attendance-entry')) render();
   }
-});
+}
 
 document.addEventListener('change', event => {
   const {field: changed,report:filter} = event.target.dataset;
