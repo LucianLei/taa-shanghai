@@ -109,18 +109,46 @@ async function members(request, env, user) {
   return html(membersPage(roster.results,proof,invitation,message));
 }
 
+// Only public archive paths reach this function. Never forward member cookies.
+async function serveArchive(request, env, path) {
+  const isIndex = path === '/data/index.json';
+  const sources = [
+    ['github', 'https://raw.githubusercontent.com/LucianLei/taa-shanghai/main/docs'],
+    ['pages', 'https://lucianlei.github.io/taa-shanghai'],
+    ['snapshot', null]
+  ];
+  const candidates = await Promise.all(sources.map(async ([source, origin]) => {
+    try {
+      const response = origin
+        ? await fetch(origin + path, {
+          headers: {'User-Agent':'TAA-Shanghai-Archive', Accept:'application/json'},
+          redirect:'error', signal:AbortSignal.timeout(5000), cf:{cacheTtl:300}
+        })
+        : await env.ASSETS.fetch(new URL(path, request.url).href);
+      if (!response.ok) return null;
+      const body = await response.text();
+      const data = JSON.parse(body);
+      const stamp = isIndex ? data.attempted : Object.values(data)
+        .flatMap(day => Object.values(day).map(record => record.checked)).sort().at(-1);
+      if (!Number.isFinite(Date.parse(stamp))) return null;
+      if (isIndex && (!Array.isArray(data.months) || !data.stores?.length || !data.results)) return null;
+      return {source, body, stamp};
+    } catch {
+      return null;
+    }
+  }));
+  const latest = candidates.filter(Boolean).sort((a,b) => b.stamp.localeCompare(a.stamp))[0];
+  if (!latest) return json({error:'暂时无法读取课表归档。'},503);
+  return new Response(request.method === 'HEAD' ? null : latest.body, {headers:{
+    ...privateHeaders, 'Content-Type':'application/json;charset=utf-8', 'X-Archive-Source':latest.source
+  }});
+}
+
 async function appPage(request, env, url, user) {
   if (!['GET','HEAD'].includes(request.method) || !recognized.test(url.pathname)) {
     return new Response('Not found',{status:404,headers:privateHeaders});
   }
-  if (url.pathname.startsWith('/data/')) {
-    try {
-      const origin = 'https://raw.githubusercontent.com/LucianLei/taa-shanghai/main/docs';
-      const live = await fetch(origin+url.pathname,{method:request.method,redirect:'error',signal:AbortSignal.timeout(5000),
-        cf:{cacheEverything:true,cacheTtlByStatus:{'200-299':300,'404':60,'500-599':0}}});
-      if (live.ok) return new Response(live.body,{headers:{...privateHeaders,'Content-Type':'application/json;charset=utf-8'}});
-    } catch { /* Use the archive snapshot bundled at deployment. */ }
-  }
+  if (url.pathname.startsWith('/data/')) return serveArchive(request,env,url.pathname);
   const asset = await env.ASSETS.fetch(request);
   if (!asset.ok || url.pathname !== '/' || request.method === 'HEAD') return asset;
   const body = await asset.text();

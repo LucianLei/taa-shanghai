@@ -65,6 +65,8 @@ try {
 } catch { loadProblem = '无法读取本机工作区。可以通过「数据备份」恢复此前导出的文件。'; }
 let index;
 let archiveError = '';
+let checkingArchive = false;
+let lastArchiveCheck = 0;
 const months = new Map();
 const compare = { day: monday(shanghaiDate()), span: 14, stores: ['R705', 'R678'], layout: 'side' };
 const planner = { day: monday(shanghaiDate()), span: 7 };
@@ -194,15 +196,30 @@ function validateBackup(data) {
 }
 
 async function getJSON(url) {
-  const response = await fetch(url, {cache: 'no-cache'});
+  const response = await fetch(url, {cache: 'no-store', signal:AbortSignal.timeout(20000)});
   if (!response.ok) throw Error(response.status);
-  return response.json();
+  return {data:await response.json(), snapshot:response.headers.get('X-Archive-Source') === 'snapshot'};
 }
 
-async function loadIndex() {
-  archiveError = '';
-  try { index = await getJSON(new URL('index.json', root)); }
-  catch { archiveError = '无法读取公开课表，请稍后重试。'; }
+async function loadIndex(background = false) {
+  if (checkingArchive) return;
+  checkingArchive = true;
+  lastArchiveCheck = Date.now();
+  try {
+    const {data,snapshot} = await getJSON(new URL('index.json', root));
+    if (index && data.attempted < index.attempted) throw Error('归档版本较旧');
+    const updated = data.attempted !== index?.attempted;
+    if (background && !updated && !archiveError && !snapshot && !index.snapshot &&
+        ![...months.values()].some(entry => entry.error || entry.snapshot)) return;
+    if (updated) months.clear();
+    else for (const [month,entry] of months) if (entry.error || entry.snapshot) months.delete(month);
+    index = {...data,snapshot};
+    archiveError = '';
+  } catch {
+    archiveError = '无法读取最新课表，请稍后重试。';
+  } finally {
+    checkingArchive = false;
+  }
   render();
   refreshData();
 }
@@ -211,7 +228,10 @@ function fetchMonth(month) {
   if (!months.has(month)) {
     const entry = {data: null, error: false};
     months.set(month, entry);
-    entry.ready = getJSON(new URL(month + '.json', root)).then(data => { entry.data = data; })
+    entry.ready = getJSON(new URL(month + '.json', root)).then(({data,snapshot}) => {
+      entry.data = data;
+      entry.snapshot = snapshot;
+    })
       .catch(() => { entry.error = true; }).finally(render);
   }
   return months.get(month).ready;
@@ -430,11 +450,16 @@ function calendarPage() {
   const loading = monthEntries.some(entry => !entry || (!entry.data && !entry.error));
   const error = monthEntries.some(entry => entry?.error);
   const warnings = Object.values(index.results).filter(item => item.error).length;
-  const currentStatus = `最近自动归档检查 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
+  const currentStatus = `最近抓取 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
+  const usingSnapshot = index.snapshot || monthEntries.some(entry => entry?.snapshot);
+  const delayed = Date.now() - Date.parse(index.attempted) > 36 * 60 * 60 * 1000;
+  const warning = archiveError || (usingSnapshot ? '正在显示部署时的备用课表，部分日期可能缺失。' :
+    delayed ? '课表已超过 36 小时未更新。' : warnings ? '部分门店抓取失败，已保留上次记录。' : '');
   return intro + `<section class="panel filters" aria-label="课表筛选">
     <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
     <div class="filter-row"><span class="status-text">${currentStatus}</span></div>
+    ${warning ? `<div class="filter-row" role="status">${html(warning)}${button('重新读取','retry','secondary small')}</div>` : ''}
   </section>
   ${focusedCourseSummary(rows,dayList,loading)}
   ${mobileCalendar(dayList,all)}
@@ -449,7 +474,7 @@ function calendarPage() {
   ${Array.from({length: compare.span / 7}, (_, i) =>
     weeklyCourseChart(dayList.slice(i * 7, i * 7 + 7), compare.stores, rows)).join('')}
   ${loading ? `<div class="panel">${empty('正在加载该时段…')}</div>` : ''}
-  ${error || archiveError ? `<div class="panel">${empty('部分课表加载失败。')}${button('重试', 'retry')}</div>` : ''}
+  ${error ? `<div class="panel">${empty('部分课表加载失败。')}${button('重试', 'retry')}</div>` : ''}
   ${(!loading && !all.length) ? `<div class="panel">${empty('这个时段没有可显示的公开场次。请查看各店的归档覆盖。')}${coverage(dayList,compare.stores)}</div>` : ''}
   <div class="desktop-calendars">${Array.from({length: compare.span / 7}, (_, i) => {
     const week = dayList.slice(i * 7, i * 7 + 7);
@@ -1326,6 +1351,7 @@ document.addEventListener('keydown', event => {
 window.addEventListener('hashchange', () => {
   selectedCourse = null;
   render();
+  refreshArchive();
   document.querySelector('main').focus({preventScroll:true});
 });
 phonePlanner.addEventListener('change',() => {
@@ -1342,6 +1368,13 @@ window.addEventListener('storage', event => {
 });
 render();
 loadIndex();
+function refreshArchive() {
+  if (document.hidden || dialog.open || drag || Date.now() - lastArchiveCheck < 5 * 60 * 1000) return;
+  if (document.querySelector('[data-page="calendar"][aria-current="page"]')) loadIndex(true);
+}
+window.addEventListener('pageshow',refreshArchive);
+document.addEventListener('visibilitychange',refreshArchive);
+setInterval(refreshArchive, 5 * 60 * 1000);
 if (cloud) {
   readCloud();
   const refresh = () => {
