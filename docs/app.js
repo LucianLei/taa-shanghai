@@ -667,7 +667,7 @@ function attendancePage() {
     months.get(month)?.error ? '课表加载失败，可以重试或手动补录。' : '正在加载当日课表…' :
     index && archived(day,store) ? '当天暂无可选公开场次。' : '当天暂无课表归档，可以手动补录。');
   return intro + `<section class="panel"><div class="panel-head"><h2>每日到课记录</h2><div class="controls attendance-controls">
-    <label class="attendance-filter">门店
+    <label class="attendance-filter">Apple Store
     <select class="date-control" data-field="attendance-store">${choices.map(item => `<option value="${item.id}" ${item.id === store ? 'selected' : ''}>${html(item.name)}</option>`).join('')}</select></label>
     <div class="attendance-day">
     ${button('‹','attendance-shift','secondary small','aria-label="前一天" data-value="-1"')}

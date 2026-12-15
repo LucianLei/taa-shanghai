@@ -314,18 +314,24 @@ dialog::backdrop{-webkit-backdrop-filter:blur(5px);backdrop-filter:blur(5px)}
 .course-empty{color:var(--muted)}
 @media(max-width:540px){dialog .field input,dialog .field textarea{font-size:16px;min-width:0}}
 
-.attendance-controls{gap:12px;max-width:100%}
-.attendance-controls :is(.attendance-filter,select,.button){font-size:16px}
-.attendance-controls :is(select,.button){min-height:42px}
-.attendance-controls select{font-weight:600}
+.attendance-controls{--control-size:21px;gap:12px;max-width:100%}
+.attendance-controls :is(.attendance-filter,select,.button,input){font-size:var(--control-size)}
+.attendance-controls :is(select,.button,input){height:44px;min-height:44px;border-radius:10px}
+.attendance-filter{position:relative;white-space:nowrap;gap:10px;font-weight:500}
+.attendance-filter select{appearance:none;-webkit-appearance:none;font-weight:600;padding:0 34px 0 12px}
+.attendance-filter::after{content:"";position:absolute;right:14px;top:calc(50% - 6px);width:8px;height:8px;border:solid var(--accent);border-width:0 2px 2px 0;transform:rotate(45deg);pointer-events:none}
 .attendance-day{display:flex;align-items:center;gap:6px;max-width:100%}
-.attendance-day .button{font-size:24px;line-height:1;width:40px;flex:none;color:var(--accent)}
-.attendance-day input{font-size:21px;font-weight:700;font-variant-numeric:tabular-nums;color:#004da8;background:#e3f1ff;border:1px solid #74b6ff;border-radius:10px;min-height:44px;padding:5px 10px;text-align:center;min-width:0}
+.attendance-day .button{line-height:1;width:44px;flex:none;color:var(--accent)}
+.attendance-day input{font-weight:700;font-variant-numeric:tabular-nums;color:#004da8;background:#e3f1ff;border:1px solid #74b6ff;padding:5px 10px;text-align:center;min-width:0}
 .attendance-day input::-webkit-date-and-time-value{text-align:center}
-@media(max-width:680px){
-  .attendance-controls{display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;gap:10px}
-  .attendance-filter{min-width:0;white-space:nowrap}
+@media(max-width:720px),(min-width:851px) and (max-width:980px){
+  .attendance-controls{--control-size:clamp(17px,4.5vw,20px);display:grid;width:100%;grid-template-columns:minmax(0,1fr) auto;gap:10px}
+  .attendance-filter{min-width:0;gap:6px}
   .attendance-filter select{min-width:0;flex:1}
   .attendance-day{grid-column:1/-1;grid-row:2}
-  .attendance-day input{flex:1;font-size:clamp(17px,5vw,20px);padding-inline:4px}
+  .attendance-day input{flex:1;padding-inline:4px}
+}
+@media(max-width:460px){
+  .attendance-filter{grid-column:1/-1}
+  .attendance-controls [data-action="attendance-manual"]{grid-column:1/-1}
 }
