@@ -66,7 +66,7 @@ try {
 let index;
 let archiveError = '';
 const months = new Map();
-const compare = { day: monday(shanghaiDate()), span: 7, stores: ['R705', 'R678'], layout: 'side' };
+const compare = { day: monday(shanghaiDate()), span: 14, stores: ['R705', 'R678'], layout: 'side' };
 const planner = { day: monday(shanghaiDate()), span: 7 };
 const attendance = {day: [shanghaiDate(), '2026-12-04'].sort().at(-1), store: 'R705', period: 'week', choice: ''};
 let flowMode = 'list';
@@ -430,10 +430,11 @@ function calendarPage() {
   const loading = monthEntries.some(entry => !entry || (!entry.data && !entry.error));
   const error = monthEntries.some(entry => entry?.error);
   const warnings = Object.values(index.results).filter(item => item.error).length;
-  const currentStatus = `最近尝试 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
+  const currentStatus = `最近自动归档检查 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
   return intro + `<section class="panel filters" aria-label="课表筛选">
     <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
+    <div class="filter-row"><span class="status-text">${currentStatus}</span></div>
   </section>
   ${focusedCourseSummary(rows,dayList,loading)}
   ${mobileCalendar(dayList,all)}
@@ -453,7 +454,7 @@ function calendarPage() {
   <div class="desktop-calendars">${Array.from({length: compare.span / 7}, (_, i) => {
     const week = dayList.slice(i * 7, i * 7 + 7);
     const groups = compare.layout === 'stack' ? compare.stores.map(number => [number]) : [compare.stores];
-    return groups.map(numbers => `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]} ${groups.length > 1 ? ' · ' + html(storeOf(numbers[0]).name) : ''}</h2><span class="status-text">${currentStatus}</span></div>${grid(week,numbers,all.filter(item => week.includes(item.day) && numbers.includes(item.store)))}${coverage(week,numbers)}</section>`).join('');
+    return groups.map(numbers => `<section class="panel"><div class="panel-head"><h2>${week[0]} 至 ${week[6]} ${groups.length > 1 ? ' · ' + html(storeOf(numbers[0]).name) : ''}</h2></div>${grid(week,numbers,all.filter(item => week.includes(item.day) && numbers.includes(item.store)))}${coverage(week,numbers)}</section>`).join('');
   }).join('')}</div>
   ${summarize(rows,'所选门店课程分布')}`;
 }
