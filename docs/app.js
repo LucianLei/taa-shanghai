@@ -1,7 +1,7 @@
 import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
 import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=team-ideas';
-import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance } from './attendance-data.js';
+import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance, manualTime, suggestTitles } from './attendance-data.js?v=course-picker';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
 import { packZip } from './zip.js';
@@ -748,14 +748,107 @@ function saveAttendance(row, count) {
   return change({...workspace,attendance:replaceRecord(workspace.attendance,existing,record)},'到课人数已保存');
 }
 
+function setupCoursePicker() {
+  const box = dialog.querySelector('.course-picker');
+  const input = box.querySelector('input');
+  const toggle = box.querySelector('button');
+  const list = box.querySelector('[role=listbox]');
+  const start = dialog.querySelector('[name=start]');
+  let active = -1;
+  let results = [];
+  function close() {
+    list.hidden = true;
+    input.setAttribute('aria-expanded','false');
+    input.removeAttribute('aria-activedescendant');
+    active = -1;
+  }
+  function show(query = input.value) {
+    const titles = [...courseCatalog(), ...workspace.attendance, ...workspace.plan].map(row => row.title);
+    results = suggestTitles(titles,query);
+    active = -1;
+    input.removeAttribute('aria-activedescendant');
+    input.setAttribute('aria-expanded','true');
+    list.innerHTML = results.length ? results.map((title,i) =>
+      `<div role="option" id="course-name-${i}" data-index="${i}" aria-selected="false">${html(title)}</div>`).join('') :
+      '<div class="course-empty">没有匹配的课程，可以直接使用输入的名称。</div>';
+    list.hidden = false;
+    list.scrollTop = 0;
+  }
+  function choose(i) {
+    input.value = results[i];
+    close();
+    start.focus();
+  }
+  input.addEventListener('click',() => show());
+  input.addEventListener('input',event => { if (!event.isComposing) show(); });
+  input.addEventListener('compositionend',() => show());
+  input.addEventListener('keydown',event => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && !list.hidden) {
+      event.preventDefault();
+      close();
+    } else if (event.key === 'Enter' && !list.hidden && results.length) {
+      event.preventDefault();
+      choose(active < 0 ? 0 : active);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) show();
+      if (!results.length) return;
+      if (active !== -1) list.children[active].setAttribute('aria-selected','false');
+      active = event.key === 'ArrowDown' ? (active+1)%results.length :
+        (active <= 0 ? results.length : active)-1;
+      const option = list.children[active];
+      option.setAttribute('aria-selected','true');
+      input.setAttribute('aria-activedescendant',option.id);
+      option.scrollIntoView({block:'nearest'});
+    }
+  });
+  toggle.addEventListener('mousedown',event => event.preventDefault());
+  toggle.addEventListener('click',() => {
+    input.focus();
+    if (list.hidden) show('');
+    else close();
+  });
+  list.addEventListener('mousedown',event => event.preventDefault());
+  list.addEventListener('click',event => {
+    const option = event.target.closest('[role=option]');
+    if (option) choose(Number(option.dataset.index));
+  });
+  box.addEventListener('focusout',event => {
+    if (!box.contains(event.relatedTarget)) close();
+  });
+  box.closest('form').addEventListener('pointerdown',event => {
+    if (!box.contains(event.target)) close();
+  });
+  start.addEventListener('blur',() => {
+    const value = manualTime(start.value);
+    if (value !== null) start.value = value;
+  });
+  // Refresh an already open picker if the course archive is still arriving.
+  Promise.all([...months.values()].map(entry => entry.ready)).then(() => {
+    if (box.isConnected && !list.hidden && active < 0) show();
+  });
+}
+
 function manualAttendance() {
   const {day,store} = attendance;
   openDialog('补录课程', `<p class="status-text">${html(storeOf(store).name)} · ${day}</p>` +
-    field('课程名称','title','','text','required maxlength="300"') +
-    field('开始时间（可留空）','start','','time') +
+    `<div class="field course-picker">
+      <label for="course-name">课程名称</label>
+      <div class="course-name-box">
+        <input id="course-name" name="title" required maxlength="300" autocomplete="off"
+          role="combobox" aria-expanded="false" aria-autocomplete="list" aria-controls="course-names"
+          placeholder="选择已有课程，或输入任意关键词">
+        <button type="button" tabindex="-1" aria-label="展开或收起课程列表" aria-controls="course-names">⌄</button>
+        <div id="course-names" role="listbox" aria-label="已有课程" hidden></div>
+      </div>
+    </div>` +
+    field('开始时间（24 小时制，可留空）','start','','text','inputmode="numeric" autocomplete="off" placeholder="例如 19:30，也可输入 1930"') +
     field('实际到课人数','count','','number','required min="0" max="1000000" step="1" inputmode="numeric"') +
     textarea('备注','note','',1500), data => {
-      const draft = {day,store,title:required(data,'title','请填写课程名称。'),start:data.get('start'),
+      const start = manualTime(data.get('start'));
+      if (start === null) throw Error('请使用 24 小时制，例如 09:30 或 19:30。');
+      const draft = {day,store,title:required(data,'title','请填写课程名称。'),start,
         note:data.get('note').trim(),sessionId:null,source:'manual'};
       const count = attendanceCount(data.get('count'));
       if (count === null) throw Error('请输入非负整数。');
@@ -763,6 +856,7 @@ function manualAttendance() {
       if (match.mode !== 'historical') throw Error('这门课已在公开课表中，请回到当日列表选择具体场次。');
       return saveAttendance(draft,count);
     });
+  setupCoursePicker();
 }
 
 function importAttendance() {

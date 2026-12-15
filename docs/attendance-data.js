@@ -94,3 +94,39 @@ export function makeAttendanceTemplate(storeName, courses) {
   return new Blob(['\ufeff' + rows.map(row => row.map(csv).join(',')).join('\r\n') + '\r\n'],
     {type:'text/csv;charset=utf-8'});
 }
+
+// Restrict supplemental entry to 24-hour clock values, even on 12-hour devices.
+export function manualTime(value) {
+  const text = value.trim().normalize('NFKC');
+  if (!text) return '';
+  const match = /^(\d{1,2}):?([0-5]\d)$/.exec(text);
+  if (!match || Number(match[1]) >= 24) return null;
+  return match[1].padStart(2,'0') + ':' + match[2];
+}
+
+export function suggestTitles(titles,query) {
+  const unique = new Map();
+  const term = normalize(query);
+  const words = query.trim().split(/\s+/).map(normalize).filter(Boolean);
+  for (const title of titles) {
+    const key = normalize(title);
+    if (!key || unique.has(key)) continue;
+    let rank = 0;
+    if (term && key !== term) {
+      if (key.includes(term)) rank = 1;
+      else if (words.length > 1 && words.every(word => key.includes(word))) rank = 2;
+      else {
+        // Allow gaps, e.g. “拍照片” in “拍出更精彩的照片”.
+        let cursor = 0;
+        for (const char of term) {
+          cursor = key.indexOf(char,cursor) + 1;
+          if (!cursor) break;
+        }
+        if (!cursor) continue;
+        rank = 3;
+      }
+    }
+    unique.set(key,{title,rank});
+  }
+  return [...unique.values()].sort((a,b) => a.rank-b.rank || a.title.localeCompare(b.title,'zh')).map(item => item.title);
+}
