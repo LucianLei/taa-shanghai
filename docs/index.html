@@ -5,13 +5,42 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#e5f2ff">
   <title>TAA 工作台 · 上海</title>
-  <link rel="stylesheet" href="style.css?v=system-blue">
+  <link rel="stylesheet" href="style.css?v=oak-seat">
   <script type="module" src="app.js?v=system-blue"></script>
 </head>
 <body>
   <a class="skip" href="#content">跳到内容</a>
   <aside class="sidebar">
-    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><strong>TAA 工作台</strong><span>上海 · 七宝</span></div></div>
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 80 80" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="seat-top" x2=".4" y2="1">
+            <stop stop-color="#ffefd3"/><stop offset="1" stop-color="#ffdcaa"/>
+          </linearGradient>
+          <linearGradient id="seat-front" x2=".25" y2="1">
+            <stop stop-color="#ffda9e"/><stop offset="1" stop-color="#eab371"/>
+          </linearGradient>
+          <linearGradient id="seat-side" x2=".8" y2=".35">
+            <stop stop-color="#ad683a"/><stop offset="1" stop-color="#da9656"/>
+          </linearGradient>
+        </defs>
+        <path fill="#003782" opacity=".36" d="M12 57 37 45 69 56 45 71Z"/>
+        <path fill="url(#seat-front)" d="M12 23 45 33V68L14 57Q12 56 12 54Z"/>
+        <path fill="url(#seat-side)" d="m44 33 24-11v31q0 2-2 3L45 68h-1Z"/>
+        <path fill="url(#seat-top)" d="m12 23 22-10q1.5-.8 4 0l29 8q2 .8 0 2L45 34Z"/>
+        <g fill="none" stroke-linecap="round">
+          <path stroke="#c48746" stroke-width="1.1" opacity=".36" d="M23 25q7-4 20-9M31 28q9-5 21-10M40 30l19-9M17 30l.3 21M23 43l.1 13M37 47l.3 13M40 35v9"/>
+          <path stroke="#ffe2b5" opacity=".42" d="M50 36v26M57 39v18M63 29v24"/>
+          <path stroke="#fff6d9" stroke-width="1.7" d="M13 23.5 45 34l21.5-11"/>
+          <path stroke="#fff2c9" d="M44.5 35v30"/>
+        </g>
+        <g transform="matrix(1 .33 0 1 20 30)">
+          <rect width="17" height="7.5" y="1.5" rx="3.7" fill="#ffe2b3"/>
+          <rect width="17" height="7.5" rx="3.7" fill="#60361e"/>
+          <path d="M1 5h15q-.6 2.6-4 2.6H5Q2 7.6 1 5" fill="#a06034"/>
+        </g>
+      </svg>
+      <div><strong>TAA 工作台</strong><span>上海 · 七宝</span></div></div>
     <nav aria-label="工作台导航" id="nav">
       <a href="#calendar" data-page="calendar"><span aria-hidden="true">▦</span>课表分析</a>
       <a href="#attendance" data-page="attendance"><span aria-hidden="true">◫</span>课程统计</a>
