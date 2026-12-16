@@ -531,3 +531,11 @@ main:has(#closing-form) .heading h1{
   #closing-form .closing-footer::before{content:"";position:absolute;inset:0 0 auto;height:3px;
     background:linear-gradient(90deg,#24cfed,#388aff,#945bff,#fe68ba,#ff9840,#ffe074)}
 }
+#closing-form article [hidden]{display:none!important}
+#closing-form article .lead-picker,#closing-form article .custom-window{
+  display:block;width:100%;min-width:0;height:46px;padding:8px;background:#fff;color:#192346;
+  border:1px solid #abbbd6;border-radius:12px;font:400 16px system-ui;text-overflow:ellipsis
+}
+#closing-form article .lead-picker,#closing-form article .lead-name{margin-top:6px}
+#closing-form article .closing-grid:has(.lead-picker){align-items:start}
+#closing-form .windows [data-window="4"]{grid-column:1/-1}

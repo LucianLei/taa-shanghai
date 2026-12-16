@@ -1098,12 +1098,20 @@ let instructors = [];
 if (cloud) fetch(nightDate?'/night/teachers':'/workspace-api/instructors',{cache:'no-store',headers:nightDate?{'X-Closing-Key':nightKey}:{}}).then(r=>r.json()).then(names=>{
   if (!Array.isArray(names)) return;
   instructors = names;
-  const list = document.getElementById('teachers');
-  if (list) list.innerHTML = teacherOptions();
+  for(const select of document.querySelectorAll('.lead-picker')){
+    if(select.value!=='__manual') select.innerHTML=teacherOptions(select.value);
+    else for(const name of instructors) if(!Array.from(select.options).some(o=>o.value===name))
+      select.add(new window.Option(name,name),select.options.length-1);
+  }
 }).catch(()=>{});
-const teacherOptions = () => [...new Set([...instructors,...workspace.closings.flatMap(r =>
-  Object.entries(r.fields).filter(([key])=>key.startsWith('lead-')).map(([,v])=>v).filter(Boolean))])]
-  .map(n=>`<option value="${html(n)}"></option>`).join('');
+function teacherOptions(value=''){
+  const names=new Set([...instructors,...workspace.closings.flatMap(r =>
+    Object.entries(r.fields).filter(([key])=>key.startsWith('lead-')).map(([,v])=>v).filter(Boolean)),value]);
+  names.delete('');
+  return '<option value="">选择主讲</option>'+[...names].map(n=>
+    `<option value="${html(n)}" ${n===value?'selected':''}>${html(n)}</option>`).join('')+
+    '<option value="__manual">其他 · 手动输入</option>';
+}
 const closingRecord = () => workspace.closings.find(r=>r.id===closingDay);
 function closingRows() {
   const rows = day => dailyAttendanceRows({day,store:'R705'});
@@ -1118,9 +1126,11 @@ function supportWindow(row,fields) {
   const label = !max ? '全程' : offset===0 ? '前'+length+'分钟' : offset===max ? '后'+length+'分钟' :
     offset===max/2 ? '中间'+length+'分钟' : length+'分钟';
   const range = row.start && row.minutes ? ' · '+clock(start)+'–'+clock(start+length) : '';
-  return {length,max,offset,label:label+range};
+  const custom=Object.hasOwn(fields,'custom-'+row.key);
+  return {length,max,offset,custom,label:custom ? fields['custom-'+row.key].trim() || '时段待定' : label+range};
 }
 function selectedWindow(w) {
+  if(w.custom) return 4;
   if (!w.max) return 3;
   if (w.offset===0) return 0;
   if (w.offset===w.max) return 2;
@@ -1169,16 +1179,18 @@ function closingPage() {
       ${input('issue','盘点情况','',false,'placeholder="如有差异，请注明设备和数量"')}
       ${textarea('早班交接','note',fields.note || '',1000)}</section>
     <section class="panel"><h2>明日课程 · ${shortDate(addDays(closingDay,1))}</h2>
-    <datalist id="teachers">${teacherOptions()}</datalist>
+
     ${tomorrow.map((r,i)=>{
       const w=supportWindow(r,fields);
       return `<article data-shift="${i}">${title(r)}
-      <div class="closing-grid">${input('lead-'+r.key,'主讲','','','list="teachers" placeholder="选择或输入姓名"')}
+      <div class="closing-grid"><div class="field"><label>主讲<select class="lead-picker">${teacherOptions(fields['lead-'+r.key])}</select></label>
+      <input hidden class="lead-name" name="lead-${html(r.key)}" aria-label="手动输入主讲" maxlength="80" placeholder="输入姓名" value="${html(fields['lead-'+r.key])}"></div>
       ${input('support-'+r.key,'支持同事','','','placeholder="可留空"')}</div>
-      ${r.minutes ? `<div class="chips windows" role="group" aria-label="支持时段">${['前 30 分钟','中间 30 分钟','后 30 分钟','全程'].map((v,n)=>r.minutes<=30 && n!==3 ? '' : `<button type="button" class="chip" aria-pressed="${selectedWindow(w)===n}" data-window="${n}">${v}</button>`).join('')}</div>
+      ${r.minutes ? `<div class="chips windows" role="group" aria-label="支持时段">${['前 30 分钟','中间 30 分钟','后 30 分钟','全程','其他'].map((v,n)=>r.minutes<=30 && n<3 ? '' : `<button type="button" class="chip" aria-pressed="${selectedWindow(w)===n}" data-window="${n}">${v}</button>`).join('')}</div>
       <input type="hidden" name="length-${html(r.key)}" value="${w.length}">
       <input type="hidden" value="${w.offset}" name="offset-${html(r.key)}">
-      <output>${w.label}</output>`:'时间未归档，请在交接中补充安排'}</article>`;
+      <input class="custom-window" name="custom-${html(r.key)}" aria-label="其他支持时段" placeholder="如 14:20–14:45 或前 20 分钟" maxlength="80" value="${html(fields['custom-'+r.key])}" ${w.custom?'':'hidden disabled'}>
+      <output ${w.custom?'hidden':''}>${html(w.label)}</output>`:'时间未归档，请在交接中补充安排'}</article>`;
     }).join('') || missing(addDays(closingDay,1))}</section></div>
     <section class="panel closing-preview"><h2>报告预览</h2>
     <textarea readonly aria-label="晚班报告文本">${html(closingText(fields,today,tomorrow))}</textarea>
@@ -1193,6 +1205,8 @@ function updateClosing(form) {
     const row=tomorrow[article.dataset.shift];
     if (!row?.minutes) continue;
     const w=supportWindow(row,fields);
+    const custom=article.querySelector('.custom-window');
+    custom.setCustomValidity(w.custom && fields['support-'+row.key]?.trim() && !custom.value.trim()?'请填写支持时段':'');
     for(const button of article.querySelectorAll('[data-window]')) button.setAttribute('aria-pressed',String(Number(button.dataset.window)===selectedWindow(w)));
     article.querySelector('output').textContent=w.label;
   }
@@ -1203,6 +1217,7 @@ function updateClosing(form) {
 }
 page.addEventListener('input',e=>{
   if(e.target.form?.id==='closing-form') {
+    if(e.target.matches('.lead-picker')) return;
     if(e.target.name==='issue' && e.target.value.trim()) e.target.form.elements.ok.checked=false;
     if(e.target.name==='ok' && e.target.checked && e.target.form.elements.issue.value.trim()){
       e.target.checked=false;toast('请先核对已填写的盘点情况。');
@@ -1211,6 +1226,13 @@ page.addEventListener('input',e=>{
   }
 });
 page.addEventListener('change',e=>{
+  if(e.target.matches('.lead-picker')){
+    const name=e.target.closest('.field').querySelector('.lead-name');
+    name.hidden=e.target.value!=='__manual';
+    name.value=name.hidden?e.target.value:'';
+    if(!name.hidden) name.focus();
+    updateClosing(e.target.form);
+  }
   if(e.target.id==='closing-date' && dateValid(e.target.value)){
     closingDay=e.target.value;
     render(); refreshData();
@@ -1223,6 +1245,14 @@ page.addEventListener('click',async e=>{
   if(b.dataset.window!==undefined){
     const article=b.closest('article');
     const row=closingRows().tomorrow[article.dataset.shift];
+    const custom=article.querySelector('.custom-window');
+    custom.hidden=custom.disabled=b.dataset.window!=='4';
+    article.querySelector('output').hidden=!custom.hidden;
+    if(!custom.hidden){
+      updateClosing(form);
+      custom.focus();
+      return;
+    }
     const len=b.dataset.window==='3'?row.minutes:Math.min(30,row.minutes);
     const max=row.minutes-len;
     form.elements.namedItem('length-'+row.key).value=len;
