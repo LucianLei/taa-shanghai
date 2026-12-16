@@ -1126,6 +1126,7 @@ function selectedWindow(w) {
   if (w.offset===w.max) return 2;
   return w.offset===Math.floor(w.max/2) ? 1 : -1;
 }
+const closingDevices = ['iPhone','Apple Watch','iPad','Mac'];
 function closingText(fields,today,tomorrow) {
   const held = today.filter(r=>!fields['skip-'+r.key]);
   const now = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
@@ -1144,7 +1145,7 @@ function closingText(fields,today,tomorrow) {
     lines.push('',r.title,(r.start || '时间待定')+(r.end?'–'+r.end:''),
       '分配给 '+(fields['lead-'+r.key]?.trim() || '待分配')+(support?' / '+support+' '+(r.minutes?supportWindow(r,fields).label:'时段待定'):''));
   }
-  const equipment=['iPhone','Apple Watch','iPad'].filter(k=>fields[k] !== undefined && fields[k] !== '').map(k=>k+' × '+fields[k]);
+  const equipment=closingDevices.filter(k=>fields[k] !== undefined && fields[k] !== '').map(k=>k+' × '+fields[k]);
   if (equipment.length || fields.note?.trim()) lines.push('',...equipment,fields.note?.trim() || '请早班同事跟进。');
   return lines.concat('','明天也要加油鸭🦆！').join('\n');
 }
@@ -1164,7 +1165,7 @@ function closingPage() {
       <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 未开课</label></div></article>`).join('') || missing(closingDay)}</section>
     <section class="panel"><h2>设备盘点</h2>
       <label><input type="checkbox" name="ok" ${fields.ok?'checked':''}> 已全部充电，核对无差异</label>
-      <div class="closing-grid">${['iPhone','Apple Watch','iPad'].map(k=>input(k,k+' 待跟进','',true)).join('')}</div>
+      <div class="closing-grid">${closingDevices.map(k=>input(k,k+' 待跟进','',true)).join('')}</div>
       ${input('issue','盘点情况','',false,'placeholder="如有差异，请注明设备和数量"')}
       ${textarea('早班交接','note',fields.note || '',1000)}</section>
     <section class="panel"><h2>明日课程 · ${shortDate(addDays(closingDay,1))}</h2>
