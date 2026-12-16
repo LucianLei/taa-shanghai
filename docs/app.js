@@ -1137,26 +1137,65 @@ function selectedWindow(w) {
   return w.offset===Math.floor(w.max/2) ? 1 : -1;
 }
 const closingDevices = ['iPhone','Apple Watch','iPad','Mac'];
+function reportTime(time){
+  const [hour,minute]=time.split(':').map(Number);
+  return (hour<12?'上午':hour===12?'中午':'下午')+(hour%12||12)+':'+String(minute).padStart(2,'0');
+}
+function reportSupport(r,fields,name){
+  const w=supportWindow(r,fields);
+  let label=w.custom?w.label:['前30','中30','后30','全程'][selectedWindow(w)] || w.label.split(' · ')[0];
+  let offset=w.offset,length=w.length;
+  if(!r.minutes || !r.start) return ['辅助 '+name+' 时段待定'];
+  if(w.custom){
+    const match=label.match(/^(前|中间|中|后)\s*(\d+)\s*(?:分钟|分)?$/);
+    if(!match || !Number(match[2]) || Number(match[2])>r.minutes) return ['辅助 '+name,label];
+    length=Number(match[2]);
+    offset=match[1]==='前'?0:match[1]==='后'?r.minutes-length:Math.floor((r.minutes-length)/2);
+  }
+  const start=parseTime(r.start)+offset;
+  return ['辅助 '+name+' '+label,reportTime(clock(start))+'-'+reportTime(clock(start+length))];
+}
+function reportNumber(n){
+  const digits='零一二三四五六七八九';
+  if(n===2) return '两';
+  if(n<10) return digits[n];
+  if(n>=100) return String(n);
+  return (n<20?'':digits[Math.floor(n/10)])+'十'+(n%10?digits[n%10]:'');
+}
 function closingText(fields,today,tomorrow) {
-  const held = today.filter(r=>!fields['skip-'+r.key]);
-  const now = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
-  const lines = [`以下是${closingDay.replaceAll('-','/')} ${now}的工作成果！`,
-    '🤔今日课程数：'+(today.length ? held.length : archived(closingDay,'R705') ? 0 : '暂无课表')];
-  const values = held.map(r=>fields['actual-'+r.key] ?? r.record?.count).filter(v=>v!=='' && v!=null);
-  if (values.length) {
-    const total = values.reduce((sum,n)=>sum+Number(n),0);
-    const partial = values.length===held.length ? '' : `（已填 ${values.length}/${held.length} 场）`;
-    lines.push('💪今日实际参与人数：'+total+partial,'🤌场均参与人数：'+(total/values.length).toFixed(1));
+  const held=today.filter(r=>!fields['skip-'+r.key]);
+  const now=new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
+  const date=new Date(closingDay+'T00:00:00Z');
+  const lines=['🌈 Today at Apple · 七宝',
+    `${date.getUTCMonth()+1}月${date.getUTCDate()}日 星期${'日一二三四五六'[date.getUTCDay()]}｜${now}`,
+    '━━━━━━━━━━━━━━'];
+  const values=held.map(r=>fields['actual-'+r.key] ?? r.record?.count).filter(v=>v!=='' && v!=null);
+  const total=values.reduce((sum,n)=>sum+Number(n),0);
+  const count=today.length || archived(closingDay,'R705') ? held.length+' 场':'暂无课表';
+  const goal=8;
+  const average=values.length?(total/values.length).toFixed(1):'—';
+  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length?total:'—')+' 人','📚 今日开课数量　'+count);
+  if(values.length<held.length) lines.push(`（已填 ${values.length}/${held.length} 场，仅统计已填场次）`);
+  if(values.length){
+    const ratio=total/(values.length*goal);
+    const filled=Math.min(10,Math.round(ratio*10));
+    lines.push('','目标达成率 '+Math.round(ratio*100)+'%','🟦'.repeat(filled)+'⬜'.repeat(10-filled),average+' / '+goal);
   }
-  lines.push(fields.ok ? '设备均已充电，无差异！✅' : '设备盘点：'+(fields.issue?.trim() || '待确认'),'','✨明日课程预告：');
-  if (!tomorrow.length) lines.push(archived(addDays(closingDay,1),'R705')?'暂无课程':'课表暂未归档');
-  for (const r of tomorrow) {
+  lines.push('',fields.ok?'设备均已充电，无差异！✅':'设备盘点：'+(fields.issue?.trim() || '待确认'),'','✨明日课程预告：');
+  if(!tomorrow.length) lines.push(archived(addDays(closingDay,1),'R705')?'暂无课程':'课表暂未归档');
+  for(const r of tomorrow){
     const support=fields['support-'+r.key]?.trim();
-    lines.push('',r.title,(r.start || '时间待定')+(r.end?'–'+r.end:''),
-      '分配给 '+(fields['lead-'+r.key]?.trim() || '待分配')+(support?' / '+support+' '+(r.minutes?supportWindow(r,fields).label:'时段待定'):''));
+    lines.push('',r.title,r.start?reportTime(r.start)+(r.end?'-'+reportTime(r.end):''):'时间待定',
+      '分配给 '+(fields['lead-'+r.key]?.trim() || '待分配'));
+    if(support) lines.push(...reportSupport(r,fields,support));
   }
-  const equipment=closingDevices.filter(k=>fields[k] !== undefined && fields[k] !== '').map(k=>k+' × '+fields[k]);
-  if (equipment.length || fields.note?.trim()) lines.push('',...equipment,fields.note?.trim() || '请早班同事跟进。');
+  const units={iPhone:'台手机','Apple Watch':'块手表',iPad:'台 iPad',Mac:'台 Mac'};
+  const equipment=closingDevices.filter(k=>Number(fields[k])>0).map(k=>reportNumber(Number(fields[k]))+units[k]);
+  if(equipment.length || fields.note?.trim()){
+    lines.push('',...equipment);
+    if(fields.note?.trim()) lines.push(fields.note.trim());
+    if(!fields.note?.includes('早班')) lines.push('👆明天早班同事看一下下');
+  }
   return lines.concat('','明天也要加油鸭🦆！').join('\n');
 }
 function closingPage() {
