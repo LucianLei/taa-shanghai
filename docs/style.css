@@ -364,3 +364,58 @@ dialog:has(.extra-rows){width:min(900px,calc(100% - 24px));max-height:92dvh;over
   .aa-report .aa-slot div{background:#354961}
   .aa-report .aa-heat{background:rgba(32,147,255,calc(var(--density) * 1.9))}
 }
+
+/* System appearance, including the areas outside the attendance report. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme:dark;
+    --page:#0e1622;--surface:#192637;--ink:#f5f8ff;--muted:#c9d7e8;
+    --accent:#91cdff;--accent-bg:#174572;--line:#42566e;--blue:#0062ca;
+    --control:#25384e;--edge:#7087a3;--alert:#ffb6c1;
+    --glass:linear-gradient(140deg,#21374bf5,#152536f5);
+    --shadow:0 5px 20px #02091233;
+  }
+  body::before{background:radial-gradient(ellipse at 0 0,#203e5d,transparent 60%),var(--page)}
+  .sidebar,.filters,.catalog,.metric,dialog{background:var(--glass);border-color:var(--line);box-shadow:var(--shadow)}
+  .panel,.card,.skip,.course-names{background:var(--surface);border-color:var(--line);box-shadow:var(--shadow)}
+  .brand div>span,.sidebar-footer p,.masthead b{color:var(--muted)}
+  nav a,.sidebar-button{color:var(--ink)}
+  nav a:hover,.sidebar-button:hover{background:var(--control);color:white}
+  .masthead{border-color:var(--line)}
+  .button.secondary,.chip:not([data-action="store"],[aria-pressed="true"]),
+  .date-control,.field :is(input,textarea,select),.catalog input,.entry-count,
+  .import-choice select,select option{
+    background:var(--control);border-color:var(--edge);color:var(--ink);box-shadow:none
+  }
+  ::placeholder{color:#bfcee2;opacity:1}
+  button:disabled,.button:disabled{opacity:1;color:#c3d1e0;background:#303e50;border-color:#536478}
+  .button:not(.quiet,.danger,.secondary):disabled{background:#303e50;border-color:#536478;color:#c3d1e0}
+  .button.danger,.form-error,.entry-count[aria-invalid=true]+small{color:var(--alert)}
+  .button.danger{background:#542639;border-color:#bd7185}
+  .entry-count[aria-invalid=true]{border-color:var(--alert)}
+  .chip:not([data-action="store"])[aria-pressed="true"],.catalog-list button[aria-pressed="true"],
+  .attendance-day input,.course-match-list .button,.node.level-1,.course-names [role=option][aria-selected=true]{
+    color:white;background:var(--accent-bg);border-color:#78beff;box-shadow:none
+  }
+  .chip[data-action="store"],.chip[data-action="store"][aria-pressed="true"]{color:var(--ink)}
+  .chip[data-action="store"][aria-pressed="true"]{background:color-mix(in srgb,var(--color) 32%,var(--surface));border-color:color-mix(in srgb,var(--color) 50%,white)}
+  .chip[data-action="store"][data-value="R705"]{color:#c2e6ff;--qibao-wash:linear-gradient(105deg,#162e56,#133f48)}
+  .chip[data-action="store"][data-value="R705"][aria-pressed="true"]{background:linear-gradient(110deg,#184ba8,#00586c);border-color:#8fdfff;color:#fff}
+  .store-dot,.weekly-bar:not(.unavailable){filter:brightness(1.5) saturate(.85)}
+  .table th,.corner,.day-head,.entry-footer{background:#213247;color:var(--ink)}
+  .time-axis{background-color:var(--surface)}
+  .day-head.weekend,.attendance-entry .modified{background:#203d5a}
+  .lane:hover{background-color:#75baff0c}
+  .event{background:#253b52;background:color-mix(in srgb,var(--color) 31%,#172334);color:white;border-left-color:color-mix(in srgb,var(--color) 55%,white)}
+  .event[data-store="R705"]{background:linear-gradient(120deg,#183d89,#07556b);border-left-color:#74dfff;color:white}
+  .event time,.event.course-muted time{color:#e3efff}
+  .event.removed{opacity:1}
+  .event.course-muted{background:#343b45;border-left-color:#949fad;color:#d9dee7}
+  .event.course-focus{outline-color:#a0ddff}
+  .period-ring{--ring:#69bbff}
+  .period-rings li:nth-child(2) .period-ring{--ring:#51dbbf}
+  .period-rings li:nth-child(3) .period-ring{--ring:#ffb767}
+  dialog::backdrop{background:#030a1599}
+  :focus-visible{outline-color:#8acfff!important}
+  @media(prefers-reduced-transparency:reduce){.sidebar,.filters,.catalog,.metric,dialog{background:var(--surface)}}
+}
