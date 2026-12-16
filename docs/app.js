@@ -1,6 +1,6 @@
 import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
-import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=team-ideas';
+import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=closing';
 import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance, manualTime, suggestTitles } from './attendance-data.js?v=course-picker';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
@@ -34,7 +34,7 @@ const shiftGuides = [
 ];
 const mealStartMinutes = 4 * 60;
 const mealEndMinutes = 5 * 60;
-const blank = () => ({ideas: [], nodes: [], plan: [], attendance: [], ideaLikes: [], ideaComments: []});
+const blank = () => ({ideas: [], nodes: [], plan: [], attendance: [], ideaLikes: [], ideaComments: [], closings: []});
 const shanghaiDate = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
 const addDays = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const monday = day => addDays(day, -((new Date(day + 'T00:00:00Z').getUTCDay() + 6) % 7));
@@ -207,7 +207,11 @@ function validateBackup(data) {
     text(row.note, 1500) && ['manual','import'].includes(row.source)) ||
     !unique(records) || new Set(records.map(attendanceIdentity)).size !== records.length) throw Error('备份中的到课记录格式不正确。');
   if (!validIdeaDiscussion(data)) throw Error('备份中的想法署名、点赞或评论格式不正确。');
-  return {ideas:data.ideas,nodes:data.nodes,plan:data.plan,attendance:records,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
+  const closings = data.closings ?? [];
+  if (!Array.isArray(closings) || !closings.every(row => row && dateValid(row.id) && text(row.text,20000) &&
+    row.fields && typeof row.fields === 'object' && !Array.isArray(row.fields) &&
+    Object.values(row.fields).every(v => text(v,2000))) || !unique(closings)) throw Error('晚班报告格式有误。');
+  return {closings,ideas:data.ideas,nodes:data.nodes,plan:data.plan,attendance:records,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
 }
 
 async function getJSON(url) {
@@ -256,7 +260,7 @@ function dates(state) { return Array.from({length: state.span}, (_, offset) => a
 
 function refreshData() {
   if (!index) return;
-  const listed = [...dates(compare), attendance.day].map(day => day.slice(0, 7));
+  const listed = [...dates(compare), attendance.day, closingDay, addDays(closingDay,1)].map(day => day.slice(0, 7));
   const currentMonth = shanghaiDate().slice(0, 7);
   listed.push(currentMonth, addDays(shanghaiDate(), 14).slice(0, 7));
   for (const month of new Set(listed)) if (index.months.includes(month)) fetchMonth(month);
@@ -1078,7 +1082,183 @@ function plannerPage() {
     ${rows.length ? `<section class="panel"><div class="panel-head"><h2>场次明细</h2></div><div class="scroll" tabindex="0"><table class="table"><thead><tr><th>课程</th><th>日期</th><th>时间</th><th>时长</th><th>操作</th></tr></thead><tbody>${rows.map(item => `<tr><td>${html(item.title)}</td><td>${item.day}</td><td>${item.start}–${item.end}</td><td>${duration(item)} 分钟</td><td>${button('编辑','edit-plan','secondary small',`data-key="${html(item.id)}" aria-label="${html('编辑 ' + item.title)}"`)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
 }
 
-const pages = {calendar: calendarPage, attendance: attendancePage, ideas: ideasPage, roadmap: roadmapPage, planner: plannerPage};
+let closingDay = shanghaiDate();
+const closingDrafts = new Map();
+let instructors = [];
+if (cloud) fetch('/workspace-api/instructors',{cache:'no-store'}).then(r=>r.json()).then(names=>{
+  if (!Array.isArray(names)) return;
+  instructors = names;
+  const list = document.getElementById('teachers');
+  if (list) list.innerHTML = teacherOptions();
+}).catch(()=>{});
+const teacherOptions = () => [...new Set([...instructors,...workspace.closings.flatMap(r =>
+  Object.entries(r.fields).filter(([key])=>key.startsWith('lead-')).map(([,v])=>v).filter(Boolean))])]
+  .map(n=>`<option value="${html(n)}"></option>`).join('');
+const closingRecord = () => workspace.closings.find(r=>r.id===closingDay);
+function closingRows() {
+  const rows = day => dailyAttendanceRows({day,store:'R705'});
+  return {today:rows(closingDay),tomorrow:rows(addDays(closingDay,1))};
+}
+function supportWindow(row,fields) {
+  const duration = row.minutes || 60;
+  const length = Math.min(duration,Number(fields['length-'+row.key] || 30));
+  const max = duration-length;
+  const offset = Math.max(0,Math.min(max,Number(fields['offset-'+row.key] || 0)));
+  const start = parseTime(row.start || '00:00')+offset;
+  const label = !max ? '全程' : offset===0 ? '前'+length+'分钟' : offset===max ? '后'+length+'分钟' :
+    offset===max/2 ? '中间'+length+'分钟' : length+'分钟';
+  const range = row.start && row.minutes ? ' · '+clock(start)+'–'+clock(start+length) : '';
+  return {length,max,offset,label:label+range};
+}
+function closingText(fields,today,tomorrow) {
+  const held = today.filter(r=>!fields['skip-'+r.key]);
+  const now = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
+  const lines = [`以下是${closingDay.replaceAll('-','/')} ${now}的工作成果！`,
+    '🤔今日课程数：'+(today.length ? held.length : archived(closingDay,'R705') ? 0 : '暂无课表')];
+  for (const [key,label] of [['book','预约'],['actual','到课']]) {
+    const values = held.map(r=>fields[key+'-'+r.key] ?? (key==='actual'?r.record?.count:undefined)).filter(v=>v!=='' && v!=null);
+    if (!values.length) {
+      if (key==='book' && fields.total && held.length) lines.push('💪今日预约人数：'+fields.total,'🤌预约场均：'+(Number(fields.total)/held.length).toFixed(1));
+      continue;
+    }
+    const total = values.reduce((sum,n)=>sum+Number(n),0);
+    const partial = values.length===held.length ? '' : `（已填 ${values.length}/${held.length} 场）`;
+    lines.push('💪今日'+label+'人数：'+total+partial,'🤌'+label+'场均：'+(total/values.length).toFixed(1));
+  }
+  lines.push(fields.ok ? '设备均已充电，无差异！✅' : '设备盘点：'+(fields.issue?.trim() || '待确认'),'','✨明日课程预告：');
+  if (!tomorrow.length) lines.push(archived(addDays(closingDay,1),'R705')?'暂无课程':'课表暂未归档');
+  for (const r of tomorrow) {
+    const support=fields['support-'+r.key]?.trim();
+    lines.push('',r.title,(r.start || '时间待定')+(r.end?'–'+r.end:''),
+      '分配给 '+(fields['lead-'+r.key]?.trim() || '待分配')+(support?' / '+support+' '+(r.minutes?supportWindow(r,fields).label:'时段待定'):''));
+  }
+  const equipment=['iPhone','Apple Watch','iPad'].filter(k=>fields[k] !== undefined && fields[k] !== '').map(k=>k+' × '+fields[k]);
+  if (equipment.length || fields.note?.trim()) lines.push('',...equipment,fields.note?.trim() || '请早班同事跟进。');
+  return lines.concat('','明天也要加油鸭🦆！').join('\n');
+}
+function closingPage() {
+  const {today,tomorrow} = closingRows();
+  const saved = closingRecord();
+  const fields = closingDrafts.get(closingDay)?.fields || saved?.fields || {};
+  const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
+  const title = r=>`<strong>${r.start || '时间待定'}${r.end?'–'+r.end:''}　${html(r.title)}</strong>`;
+  const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
+  return heading('晚班报告','Apple 七宝 · 北京时间 · 按报告日期查看和保存',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" value="${closingDay}">`) +
+    `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
+    <p class="status-text">默认按课表计场，取消的课程请勾选未开课。预约与到课分别计算，空白不计入场均。到课人数与课程统计同步。</p>
+    ${today.length ? input('total','全天预约总人数（逐场填写预约时请留空）','',true,'placeholder="只知道合计时填这里"') : ''}
+    ${today.map(r=>`<article>${title(r)}<div class="closing-grid">
+      ${input('book-'+r.key,'预约人数','',true)}
+      ${input('actual-'+r.key,'实际到课',r.record?.count ?? '',true,r.record?'required':'')}
+      <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 未开课</label></div></article>`).join('') || missing(closingDay)}</section>
+    <section class="panel"><h2>设备盘点</h2>
+      <label><input type="checkbox" name="ok" ${fields.ok?'checked':''}> 已全部充电，核对无差异</label>
+      <div class="closing-grid">${['iPhone','Apple Watch','iPad'].map(k=>input(k,k+' 待跟进','',true)).join('')}</div>
+      ${input('issue','盘点情况','',false,'placeholder="如有差异，请注明设备和数量"')}
+      ${textarea('早班交接','note',fields.note || '',1000)}</section>
+    <section class="panel"><h2>明日课程 · ${shortDate(addDays(closingDay,1))}</h2>
+    <datalist id="teachers">${teacherOptions()}</datalist>
+    ${tomorrow.map((r,i)=>{
+      const w=supportWindow(r,fields);
+      return `<article data-shift="${i}">${title(r)}
+      <div class="closing-grid">${input('lead-'+r.key,'主讲','','','list="teachers" placeholder="选择或输入姓名"')}
+      ${input('support-'+r.key,'支持同事','','','placeholder="可留空"')}</div>
+      ${r.minutes ? `<div class="chips">${['前 30','中 30','后 30','全程'].map((v,n)=>`<button type="button" class="chip" data-window="${n}">${v}</button>`).join('')}</div>
+      <input type="hidden" name="length-${html(r.key)}" value="${w.length}">
+      <input aria-label="支持开始位置" type="range" min="0" max="${w.max}" step="1" value="${w.offset}" name="offset-${html(r.key)}">
+      <output>${w.label}</output>`:'时间未归档，请在交接中补充安排'}</article>`;
+    }).join('') || missing(addDays(closingDay,1))}</section></div>
+    <section class="panel closing-preview"><h2>报告预览</h2>
+    <textarea readonly aria-label="晚班报告文本">${html(closingText(fields,today,tomorrow))}</textarea>
+    <p role="status">${closingDrafts.has(closingDay)?'有未保存的更改':saved?'已有保存记录':'尚未保存'}</p>
+    <div class="chips"><button class="button" type="submit">保存报告</button><button type="button" class="button secondary" id="copy-closing">复制报告</button></div>
+    ${saved?`<details><summary>上次保存的原文</summary><pre>${html(saved.text)}</pre></details>`:''}</section></form>`;
+}
+function updateClosing(form) {
+  const fields=Object.fromEntries(new FormData(form));
+  const {today,tomorrow}=closingRows();
+  for (const article of form.querySelectorAll('[data-shift]')) {
+    const row=tomorrow[article.dataset.shift];
+    if (!row?.minutes) continue;
+    const w=supportWindow(row,fields);
+    article.querySelector('output').textContent=w.label;
+  }
+  const total=form.elements.namedItem('total');
+  if(total) total.setCustomValidity(fields.total && today.some(r=>fields['book-'+r.key]) ? '全天合计与逐场预约请任选一种填写。':'');
+  const old=closingDrafts.get(closingDay);
+  closingDrafts.set(closingDay,{fields,base:old?.base ?? JSON.stringify([closingRecord(),today.map(r=>r.record)])});
+  form.querySelector('[readonly]').value=closingText(fields,today,tomorrow);
+  form.querySelector('[role=status]').textContent='有未保存的更改';
+}
+page.addEventListener('input',e=>{
+  if(e.target.form?.id==='closing-form') {
+    if(e.target.name==='issue' && e.target.value.trim()) e.target.form.elements.ok.checked=false;
+    if(e.target.name==='ok' && e.target.checked && e.target.form.elements.issue.value.trim()){
+      e.target.checked=false;toast('请先核对已填写的盘点情况。');
+    }
+    updateClosing(e.target.form);
+  }
+});
+page.addEventListener('change',e=>{
+  if(e.target.id==='closing-date' && dateValid(e.target.value)){
+    closingDay=e.target.value;
+    render(); refreshData();
+  }
+});
+page.addEventListener('click',async e=>{
+  const b=e.target;
+  if(b.form?.id!=='closing-form') return;
+  const form=b.form;
+  if(b.dataset.window!==undefined){
+    const article=b.closest('article');
+    const row=closingRows().tomorrow[article.dataset.shift];
+    const len=b.dataset.window==='3'?row.minutes:Math.min(30,row.minutes);
+    const range=article.querySelector('[type=range]');
+    article.querySelector('[type=hidden]').value=len;
+    range.max=row.minutes-len;
+    range.value=[0,Math.floor(range.max/2),range.max,0][b.dataset.window];
+    updateClosing(form);
+  }
+  if(b.id==='copy-closing' && form.reportValidity()){
+    const preview=form.querySelector('[readonly]');
+    const {today,tomorrow}=closingRows();
+    preview.value=closingText(Object.fromEntries(new FormData(form)),today,tomorrow);
+    try{await navigator.clipboard.writeText(preview.value);toast('报告已复制');}
+    catch{preview.select();toast('已选中报告，请手动复制');}
+  }
+});
+page.addEventListener('submit',async e=>{
+  const form=e.target;
+  if(form.id!=='closing-form') return;
+  e.preventDefault();
+  updateClosing(form);
+  const day=closingDay;
+  const {today,tomorrow}=closingRows();
+  const draft=closingDrafts.get(day);
+  const fields={...draft.fields};
+  if(draft.base!==JSON.stringify([closingRecord(),today.map(r=>r.record)]) || attendanceDrafts.has('R705/'+day)){
+    toast('当天记录有变动，请先复制报告，刷新后核对再保存。');return;
+  }
+  let records=workspace.attendance;
+  const text=closingText(fields,today,tomorrow);
+  for(const r of today){
+    const count=attendanceCount(fields['actual-'+r.key]);
+    delete fields['actual-'+r.key];
+    if(fields['skip-'+r.key] || count===null || count===r.record?.count) continue;
+    records=replaceRecord(records,r.record,r.record?{...r.record,count}:
+      {id:id(),sessionId:r.sessionId,day,store:'R705',title:r.title,start:r.start,count,note:'',source:'manual'});
+  }
+  for(const key of Object.keys(fields)) if(!fields[key]) delete fields[key];
+  const next={id:day,fields,text};
+  const closings=replaceRecord(workspace.closings,closingRecord(),next);
+  if(await change({...workspace,attendance:records,closings},'晚班报告已保存')){
+    if(closingDrafts.get(day)===draft) closingDrafts.delete(day);
+    render();
+  }
+});
+window.addEventListener('beforeunload',e=>{if(closingDrafts.size){e.preventDefault();e.returnValue=true;}});
+
+const pages = {closing:closingPage, calendar: calendarPage, attendance: attendancePage, ideas: ideasPage, roadmap: roadmapPage, planner: plannerPage};
 function render() {
   const name = location.hash.slice(1);
   const active = Object.hasOwn(pages,name) ? name : 'calendar';

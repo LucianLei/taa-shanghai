@@ -191,6 +191,10 @@ export default {
         return home({'Set-Cookie':cookie('',0)});
       }
       if (url.pathname === '/auth/members') return await members(request,env,user);
+      if (url.pathname === '/workspace-api/instructors' && request.method === 'GET') {
+        const rows = await env.DB.prepare('SELECT name FROM members WHERE active=1 ORDER BY name').all();
+        return json(rows.results.map(row => row.name));
+      }
       if (url.pathname === '/workspace-api/team') return await workspace(request,env,'team',user);
       if (url.pathname === '/workspace-api/personal') return await workspace(request,env,'user:'+user.id,user);
       return await appPage(request,env,url,user);

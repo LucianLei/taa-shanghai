@@ -1,10 +1,10 @@
 import { validIdeaDiscussion } from '../docs/idea-discussion.js';
 
-const names = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments'];
+const names = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments','closings'];
 const empty = () => Object.fromEntries(names.map(key => [key, []]));
 export const privateHeaders = {'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
 export const json = (body,status=200) => Response.json(body,{status,headers:privateHeaders});
-const recordLimits = {ideas:10000,nodes:10000,plan:10000,attendance:25000,ideaLikes:25000,ideaComments:25000};
+const recordLimits = {ideas:10000,nodes:10000,plan:10000,attendance:25000,ideaLikes:25000,ideaComments:25000,closings:3000};
 const maxBytes = 700000;
 
 function isWorkspace(payload) {
@@ -27,6 +27,9 @@ const day = value => {
 };
 function validRecords(data) {
   if (!isWorkspace(data)) return false;
+  if (!data.closings.every(row => day(row.id) && row.fields && typeof row.fields === 'object' &&
+    !Array.isArray(row.fields) && Object.values(row.fields).every(v => string(v,2000)) &&
+    string(row.text,20000))) return false;
   const nodes = new Map(data.nodes.map(row => [row.id,row]));
   if (!data.nodes.every(row => {
     if (!title(row.title) || !string(row.note,1500)) return false;
@@ -102,11 +105,12 @@ export async function workspace(request, env, scope, actor) {
     return json({error:'记录格式有误。'},400);
   }
   const data = input.workspace;
-  const complete = {...data,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
+  const complete = {...data,closings:data.closings ?? [],ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
   if (!validRecords(complete)) return json({error:'记录格式有误。'},400);
   const current = await readWorkspace(env,scope);
   if ((current?.revision ?? 0) !== input.revision) return json({error:'工作区已更新。'},409);
   const previous = current ? JSON.parse(current.payload) : empty();
+  if (data.closings === undefined) data.closings = previous.closings ?? [];
   if (!attributeIdeas(previous,data,actor,input.restore === true && (scope !== 'team' || actor.role === 'owner'))) return json({error:'无法修改该成员的点赞或评论。'},403);
   if (!validRecords(data)) return json({error:'记录格式有误。'},400);
   const updatedAt = new Date().toISOString();

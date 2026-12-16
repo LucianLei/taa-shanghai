@@ -1,4 +1,4 @@
-const keys = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments'];
+const keys = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments','closings'];
 const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 
 export class WorkspaceConflict extends Error {}
