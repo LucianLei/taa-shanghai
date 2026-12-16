@@ -1120,20 +1120,22 @@ function supportWindow(row,fields) {
   const range = row.start && row.minutes ? ' · '+clock(start)+'–'+clock(start+length) : '';
   return {length,max,offset,label:label+range};
 }
+function selectedWindow(w) {
+  if (!w.max) return 3;
+  if (w.offset===0) return 0;
+  if (w.offset===w.max) return 2;
+  return w.offset===Math.floor(w.max/2) ? 1 : -1;
+}
 function closingText(fields,today,tomorrow) {
   const held = today.filter(r=>!fields['skip-'+r.key]);
   const now = new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
   const lines = [`以下是${closingDay.replaceAll('-','/')} ${now}的工作成果！`,
     '🤔今日课程数：'+(today.length ? held.length : archived(closingDay,'R705') ? 0 : '暂无课表')];
-  for (const [key,label] of [['book','预约'],['actual','到课']]) {
-    const values = held.map(r=>fields[key+'-'+r.key] ?? (key==='actual'?r.record?.count:undefined)).filter(v=>v!=='' && v!=null);
-    if (!values.length) {
-      if (key==='book' && fields.total && held.length) lines.push('💪今日预约人数：'+fields.total,'🤌预约场均：'+(Number(fields.total)/held.length).toFixed(1));
-      continue;
-    }
+  const values = held.map(r=>fields['actual-'+r.key] ?? r.record?.count).filter(v=>v!=='' && v!=null);
+  if (values.length) {
     const total = values.reduce((sum,n)=>sum+Number(n),0);
     const partial = values.length===held.length ? '' : `（已填 ${values.length}/${held.length} 场）`;
-    lines.push('💪今日'+label+'人数：'+total+partial,'🤌'+label+'场均：'+(total/values.length).toFixed(1));
+    lines.push('💪今日实际参与人数：'+total+partial,'🤌场均参与人数：'+(total/values.length).toFixed(1));
   }
   lines.push(fields.ok ? '设备均已充电，无差异！✅' : '设备盘点：'+(fields.issue?.trim() || '待确认'),'','✨明日课程预告：');
   if (!tomorrow.length) lines.push(archived(addDays(closingDay,1),'R705')?'暂无课程':'课表暂未归档');
@@ -1154,13 +1156,11 @@ function closingPage() {
   const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
   const title = r=>`<strong>${r.start || '时间待定'}${r.end?'–'+r.end:''}　${html(r.title)}</strong>`;
   const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
-  return heading('晚班报告','Apple 七宝 · 北京时间 · 按报告日期查看和保存',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
+  return heading('晚班报告','Apple 七宝 · 北京时间',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
     `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
-    <p class="status-text">默认按课表计场，取消的课程请勾选未开课。预约与到课分别计算，空白不计入场均。到课人数与课程统计同步。</p>
-    ${today.length ? input('total','全天预约总人数（逐场填写预约时请留空）','',true,'placeholder="只知道合计时填这里"') : ''}
+    <p class="status-text">只填实际参与人数。空白和未开课不计入场均，0 人计入。</p>
     ${today.map(r=>`<article>${title(r)}<div class="closing-grid">
-      ${input('book-'+r.key,'预约人数','',true)}
-      ${input('actual-'+r.key,'实际到课',r.record?.count ?? '',true,r.record?'required':'')}
+      ${input('actual-'+r.key,'实际参与人数',r.record?.count ?? '',true,r.record?'required':'')}
       <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 未开课</label></div></article>`).join('') || missing(closingDay)}</section>
     <section class="panel"><h2>设备盘点</h2>
       <label><input type="checkbox" name="ok" ${fields.ok?'checked':''}> 已全部充电，核对无差异</label>
@@ -1174,15 +1174,15 @@ function closingPage() {
       return `<article data-shift="${i}">${title(r)}
       <div class="closing-grid">${input('lead-'+r.key,'主讲','','','list="teachers" placeholder="选择或输入姓名"')}
       ${input('support-'+r.key,'支持同事','','','placeholder="可留空"')}</div>
-      ${r.minutes ? `<div class="chips">${['前 30','中 30','后 30','全程'].map((v,n)=>`<button type="button" class="chip" data-window="${n}">${v}</button>`).join('')}</div>
+      ${r.minutes ? `<div class="chips windows" role="group" aria-label="支持时段">${['前 30 分钟','中间 30 分钟','后 30 分钟','全程'].map((v,n)=>r.minutes<=30 && n!==3 ? '' : `<button type="button" class="chip" aria-pressed="${selectedWindow(w)===n}" data-window="${n}">${v}</button>`).join('')}</div>
       <input type="hidden" name="length-${html(r.key)}" value="${w.length}">
-      <input aria-label="支持开始位置" type="range" min="0" max="${w.max}" step="1" value="${w.offset}" name="offset-${html(r.key)}">
+      <input type="hidden" value="${w.offset}" name="offset-${html(r.key)}">
       <output>${w.label}</output>`:'时间未归档，请在交接中补充安排'}</article>`;
     }).join('') || missing(addDays(closingDay,1))}</section></div>
     <section class="panel closing-preview"><h2>报告预览</h2>
     <textarea readonly aria-label="晚班报告文本">${html(closingText(fields,today,tomorrow))}</textarea>
-    <p role="status">${closingDrafts.has(closingDay)?'有未保存的更改':saved?'已有保存记录':'尚未保存'}</p>
-    <div class="chips"><button class="button" type="submit">保存报告</button><button type="button" class="button secondary" id="copy-closing">复制报告</button></div>
+    <div class="closing-footer"><p role="status">${closingDrafts.has(closingDay)?'有未保存的更改':saved?'已有保存记录':'尚未保存'}</p>
+    <div class="chips closing-actions"><button class="button" type="submit">保存报告</button><button type="button" class="button secondary" id="copy-closing">复制报告</button></div></div>
     ${saved?`<details><summary>上次保存的原文</summary><pre>${html(saved.text)}</pre></details>`:''}</section></form>`;
 }
 function updateClosing(form) {
@@ -1192,10 +1192,9 @@ function updateClosing(form) {
     const row=tomorrow[article.dataset.shift];
     if (!row?.minutes) continue;
     const w=supportWindow(row,fields);
+    for(const button of article.querySelectorAll('[data-window]')) button.setAttribute('aria-pressed',String(Number(button.dataset.window)===selectedWindow(w)));
     article.querySelector('output').textContent=w.label;
   }
-  const total=form.elements.namedItem('total');
-  if(total) total.setCustomValidity(fields.total && today.some(r=>fields['book-'+r.key]) ? '全天合计与逐场预约请任选一种填写。':'');
   const old=closingDrafts.get(closingDay);
   closingDrafts.set(closingDay,{fields,base:old?.base ?? JSON.stringify([closingRecord(),today.map(r=>r.record)])});
   form.querySelector('[readonly]').value=closingText(fields,today,tomorrow);
@@ -1224,10 +1223,9 @@ page.addEventListener('click',async e=>{
     const article=b.closest('article');
     const row=closingRows().tomorrow[article.dataset.shift];
     const len=b.dataset.window==='3'?row.minutes:Math.min(30,row.minutes);
-    const range=article.querySelector('[type=range]');
-    article.querySelector('[type=hidden]').value=len;
-    range.max=row.minutes-len;
-    range.value=[0,Math.floor(range.max/2),range.max,0][b.dataset.window];
+    const max=row.minutes-len;
+    form.elements.namedItem('length-'+row.key).value=len;
+    form.elements.namedItem('offset-'+row.key).value=[0,Math.floor(max/2),max,0][b.dataset.window];
     updateClosing(form);
   }
   if(b.id==='copy-closing' && form.reportValidity()){

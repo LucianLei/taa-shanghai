@@ -429,7 +429,6 @@ dialog:has(.extra-rows){width:min(900px,calc(100% - 24px));max-height:92dvh;over
 #closing-form .field{min-width:0}
 .closing-grid .field{flex:1 1 110px;margin:0}
 #closing-form :is(input,textarea){min-width:0;font-size:16px}
-#closing-form input[type=range]{width:100%;margin:12px 0;height:24px}
 #closing-form output{color:var(--accent);font-weight:650}
 .closing-preview{position:sticky;top:12px}
 .closing-preview textarea{width:100%;height:50vh;padding:14px;line-height:1.6;resize:vertical;background:var(--surface);color:var(--ink);border:1px solid var(--line)}
@@ -439,3 +438,33 @@ dialog:has(.extra-rows){width:min(900px,calc(100% - 24px));max-height:92dvh;over
 .night-only .sidebar,.night-only #quick-idea{display:none}
 .night-only main{max-width:1150px;margin:auto}
 .night-only #closing-date{opacity:1}
+#closing-form .windows{margin:10px 0}
+#closing-form .windows button{min-height:44px}
+#closing-form .windows button[aria-pressed=true]{background:#0066cf;color:white;border-color:transparent}
+#closing-form output{display:block;font-size:15px}
+@media(max-width:680px){
+ main:has(#closing-form){padding-inline:12px;padding-bottom:calc(120px + env(safe-area-inset-bottom))}
+ .night-only .masthead>span{display:none}
+ .night-only .masthead{min-height:36px}
+ #page:has(#closing-form) .heading{align-items:center}
+ #page:has(#closing-form) .heading h1{font-size:24px}
+ #closing-date{width:142px;min-height:44px;font-size:16px}
+ #closing-form section{padding:14px;margin-bottom:14px;border-radius:18px}
+ #closing-form article{padding:16px 0 6px;overflow-wrap:anywhere}
+ #closing-form article strong{font-size:17px;line-height:1.5}
+ #closing-form .closing-grid{gap:12px;align-items:end}
+ #closing-form .field :is(input,textarea){width:100%;min-height:46px;padding:10px;border-radius:11px}
+ #closing-form input[name^="actual-"]{font-size:20px;font-weight:600}
+ #closing-form label:has(input[type=checkbox]){display:flex;align-items:center;gap:7px;min-height:46px}
+ #closing-form input[type=checkbox]{width:21px;height:21px;accent-color:#007aff}
+ #closing-form .windows{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ #closing-form .windows button{font-size:15px;padding:6px;border-radius:12px;justify-content:center}
+ #closing-form .windows button:only-child{grid-column:1/-1}
+ #closing-form .closing-preview{-webkit-backdrop-filter:none;backdrop-filter:none;transform:none;filter:none}
+ #closing-form .closing-preview textarea{height:48dvh}
+ #closing-form .closing-footer{position:fixed;bottom:0;left:0;right:0;z-index:40;background:var(--surface);background:color-mix(in srgb,var(--surface) 93%,transparent);-webkit-backdrop-filter:blur(24px);backdrop-filter:blur(24px);border-top:1px solid var(--line);padding:8px 14px calc(10px + env(safe-area-inset-bottom))}
+ #closing-form .closing-footer p{margin:0 0 6px;text-align:center;font-size:13px}
+ #closing-form .closing-actions .button{flex:1;min-height:46px;font-size:16px}
+ body:has(#closing-form) #notice{bottom:calc(110px + env(safe-area-inset-bottom))}
+ #closing-form :is(input,textarea){scroll-margin-bottom:125px}
+}
