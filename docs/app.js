@@ -1155,7 +1155,7 @@ function closingPage() {
   const saved = closingRecord();
   const fields = closingDrafts.get(closingDay)?.fields || saved?.fields || {};
   const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
-  const title = r=>`<strong>${r.start || '时间待定'}${r.end?'–'+r.end:''}　${html(r.title)}</strong>`;
+  const title = r=>`<span class="course-hour">${r.start || '时间待定'}${r.end?'–'+r.end:''}</span><strong>${html(r.title)}</strong>`;
   const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
   return heading('晚班报告','Apple 七宝 · 北京时间',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
     `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
@@ -1182,8 +1182,8 @@ function closingPage() {
     }).join('') || missing(addDays(closingDay,1))}</section></div>
     <section class="panel closing-preview"><h2>报告预览</h2>
     <textarea readonly aria-label="晚班报告文本">${html(closingText(fields,today,tomorrow))}</textarea>
-    <div class="closing-footer"><p role="status">${closingDrafts.has(closingDay)?'有未保存的更改':saved?'已有保存记录':'尚未保存'}</p>
-    <div class="chips closing-actions"><button class="button" type="submit">保存报告</button><button type="button" class="button secondary" id="copy-closing">复制报告</button></div></div>
+    <div class="closing-footer"><p role="status">${closingDrafts.has(closingDay)?'复制时自动保存更改':saved?'已有保存记录':'复制时自动保存'}</p>
+    <div class="chips closing-actions"><button type="submit" class="button" id="copy-closing">复制报告</button></div></div>
     ${saved?`<details><summary>上次保存的原文</summary><pre>${html(saved.text)}</pre></details>`:''}</section></form>`;
 }
 function updateClosing(form) {
@@ -1199,7 +1199,7 @@ function updateClosing(form) {
   const old=closingDrafts.get(closingDay);
   closingDrafts.set(closingDay,{fields,base:old?.base ?? JSON.stringify([closingRecord(),today.map(r=>r.record)])});
   form.querySelector('[readonly]').value=closingText(fields,today,tomorrow);
-  form.querySelector('[role=status]').textContent='有未保存的更改';
+  form.querySelector('[role=status]').textContent='复制时自动保存更改';
 }
 page.addEventListener('input',e=>{
   if(e.target.form?.id==='closing-form') {
@@ -1229,25 +1229,24 @@ page.addEventListener('click',async e=>{
     form.elements.namedItem('offset-'+row.key).value=[0,Math.floor(max/2),max,0][b.dataset.window];
     updateClosing(form);
   }
-  if(b.id==='copy-closing' && form.reportValidity()){
-    const preview=form.querySelector('[readonly]');
-    const {today,tomorrow}=closingRows();
-    preview.value=closingText(Object.fromEntries(new FormData(form)),today,tomorrow);
-    try{await navigator.clipboard.writeText(preview.value);toast('报告已复制');}
-    catch{preview.select();toast('已选中报告，请手动复制');}
-  }
 });
+let closingBusy=false;
+async function copyClosing(text){
+  try {await navigator.clipboard.writeText(text);return true;}
+  catch {return false;}
+}
 page.addEventListener('submit',async e=>{
   const form=e.target;
   if(form.id!=='closing-form') return;
   e.preventDefault();
+  if(closingBusy) return;
   updateClosing(form);
   const day=closingDay;
   const {today,tomorrow}=closingRows();
   const draft=closingDrafts.get(day);
   const fields={...draft.fields};
   if(draft.base!==JSON.stringify([closingRecord(),today.map(r=>r.record)]) || attendanceDrafts.has('R705/'+day)){
-    toast('当天记录有变动，请先复制报告，刷新后核对再保存。');return;
+    toast('当天记录有变动，未保存。请手动复制预览，刷新后核对。');return;
   }
   let records=workspace.attendance;
   const text=closingText(fields,today,tomorrow);
@@ -1261,10 +1260,34 @@ page.addEventListener('submit',async e=>{
   for(const key of Object.keys(fields)) if(!fields[key]) delete fields[key];
   const next={id:day,fields,text};
   const closings=replaceRecord(workspace.closings,closingRecord(),next);
-  if(await change({...workspace,attendance:records,closings},'晚班报告已保存')){
-    if(closingDrafts.get(day)===draft) closingDrafts.delete(day);
-    render();
+  closingBusy=true;
+  const copying=copyClosing(text);
+  form.inert=true;
+  form.querySelector('[role=status]').textContent='正在复制并保存…';
+  let saved=false;
+  try {
+    saved=await change({...workspace,attendance:records,closings},'报告已保存');
+    if(saved){
+      if(closingDrafts.get(day)===draft) closingDrafts.delete(day);
+      render();
+    }
+  } finally {
+    form.inert=false;
+    closingBusy=false;
   }
+  const copied=await copying;
+  const current=page.querySelector('#closing-form');
+  const result=(copied?'已复制':'未能自动复制')+(saved?'，已保存':'，未保存');
+  if(current && day===closingDay && (!saved || !closingDrafts.has(day))){
+    current.querySelector('[role=status]').textContent=result+(copied?'':'，请手动复制预览');
+    if(!copied){
+      const preview=current.querySelector('[readonly]');
+      preview.value=text;
+      preview.focus();
+      preview.select();
+    }
+  }
+  if(saved) toast(copied?'报告已复制并保存':'报告已保存，请手动复制预览');
 });
 window.addEventListener('beforeunload',e=>{if(closingDrafts.size){e.preventDefault();e.returnValue=true;}});
 

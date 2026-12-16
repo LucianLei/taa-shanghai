@@ -506,7 +506,26 @@ main:has(#closing-form) .heading h1{
 #closing-form .windows button[aria-pressed=false]{background:white;color:#245653;border:1px solid #96c8c3}
 #closing-form .windows button[aria-pressed=true]{background:linear-gradient(110deg,#007365,#05659e);color:white}
 #closing-form .closing-actions .button[type=submit]{background:linear-gradient(110deg,#0064d9,#6539d4 58%,#b32677);color:white;border:0;box-shadow:0 4px 14px #624bcd33}
-#closing-form #copy-closing{background:#f2efff;color:#5031a3;border:1px solid #b7a6f2}
+#closing-form #copy-closing{width:100%;min-height:48px;font-size:17px}
+#closing-form article{
+  margin:14px 0 0;padding:15px;border:1px solid #d8e1ef;border-radius:18px;
+  background:#ffffffed;box-shadow:0 4px 14px #2547790d
+}
+#closing-form .course-hour{
+  display:inline-block;border-radius:8px;padding:3px 9px;margin-bottom:7px;
+  font:700 15px/1.4 system-ui;font-variant-numeric:tabular-nums;background:var(--tint);color:var(--tone)
+}
+#closing-form article strong{display:block;color:#182444;font-size:21px;line-height:1.32;letter-spacing:-.02em}
+#closing-form article .closing-grid{margin:12px 0 0;align-items:end}
+#closing-form article label,#closing-form article output{font-size:14px;font-weight:500}
+#closing-form article input:not([type=checkbox]){font-size:16px;min-height:44px;padding:8px}
+#closing-form article .windows button{font-size:14px;min-height:44px}
+@media(max-width:680px){
+  #closing-form>div>section:has(article){padding:12px 9px}
+  #closing-form>div>section:has(article) :is(h2,.status-text){padding-inline:5px}
+  #closing-form article{padding:13px}
+  #closing-form article strong{font-size:20px}
+}
 @media(max-width:680px){
   #closing-form .closing-footer{background:#fffffff2;border:0;box-shadow:0 -5px 24px #413b8014}
   #closing-form .closing-footer::before{content:"";position:absolute;inset:0 0 auto;height:3px;
