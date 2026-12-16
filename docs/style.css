@@ -436,3 +436,6 @@ dialog:has(.extra-rows){width:min(900px,calc(100% - 24px));max-height:92dvh;over
 .closing-preview p,.closing-preview details{margin:12px 0;font-size:14px;color:var(--muted)}
 .closing-preview pre{white-space:pre-wrap;overflow-wrap:anywhere}
 @media(max-width:1050px){#closing-form{display:block}.closing-preview{position:static}}
+.night-only .sidebar,.night-only #quick-idea{display:none}
+.night-only main{max-width:1150px;margin:auto}
+.night-only #closing-date{opacity:1}

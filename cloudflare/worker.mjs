@@ -1,4 +1,4 @@
-import { json, workspace, privateHeaders } from './workspace.mjs';
+import { json, workspace, sharedClosing, privateHeaders } from './workspace.mjs';
 import { escape, headers as pageHeaders, formErrorPage, formProof, loginPage, loginScript, membersPage, membersScript } from './site/auth-page.mjs';
 
 const cookieName = '__Host-taa_session';
@@ -169,10 +169,39 @@ async function appPage(request, env, url, user) {
     .replace('<div id="workspace-controls"></div>', '<div id="workspace-controls"></div>'+extras),{headers});
 }
 
+// A link grants today's Qibao handoff only. No account session is issued.
+const nightDigest = '488611b5ed95674a51f8c1b41a523907bd711cd96f32166e05a30a1880e718d8';
+const nightDay = () => new Date(Date.now()+28800000).toISOString().slice(0,10);
+async function night(request,env,url) {
+  const path=url.pathname.slice('/night'.length);
+  if(path==='/sync' || path==='/teachers'){
+    const token=request.headers.get('X-Closing-Key');
+    if(!validKey(token) || await hash(token)!==nightDigest)
+      return json({error:'请使用完整的晚班专属链接。'},403);
+    if(path==='/teachers') {
+      const result=await env.DB.prepare('SELECT name FROM members WHERE active=1 ORDER BY name').all();
+      return json(result.results.map(r=>r.name));
+    }
+    return sharedClosing(request,env,nightDay(),async day=>{
+      const archive=await serveArchive(request,env,'/data/'+day.slice(0,7)+'.json');
+      return (await archive.json())[day]?.R705?.sessions ?? {};
+    });
+  }
+  if(request.method!=='GET' || !recognized.test(path)) return json({error:'无效地址'},404);
+  if(path.startsWith('/data/')) return serveArchive(request,env,path);
+  const asset=await env.ASSETS.fetch(new URL(path,url.origin).href);
+  if(path!=='/' || !asset.ok) return asset;
+  return new Response((await asset.text()).replace('</head>',
+    '<meta name="taa-cloud-workspace" content="enabled"><meta name="taa-night" content="'+nightDay()+'"></head>')
+    .replace('<body>','<body class="night-only">').replace('TAA 工作台 · 上海','七宝晚班报告'),
+    {headers:{...privateHeaders,'Content-Type':'text/html;charset=utf-8','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','X-Robots-Tag':'noindex'}});
+}
+
 export default {
   async fetch(request,env) {
     const url = new URL(request.url);
     try {
+      if (url.pathname.startsWith('/night/')) return await night(request,env,url);
       if (url.pathname === '/auth/login') return await login(request,env);
       if (request.method === 'GET' && ['/auth/login.js','/auth/members.js'].includes(url.pathname)) {
         return new Response(url.pathname === '/auth/login.js' ? loginScript : membersScript,

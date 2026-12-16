@@ -26,14 +26,20 @@ export function mergeWorkspaces(base, edited, latest) {
   return merged;
 }
 
-export function createCloudWorkspace(scope, validate) {
-  const endpoint = '/workspace-api/' + scope;
+export function createCloudWorkspace(scope, validate, nightDate, nightKey) {
+  const endpoint = nightDate ? '/night/sync' : '/workspace-api/' + scope;
   async function request(options) {
-    const response = await fetch(endpoint,{cache:'no-store',...options});
+    const headers = new Headers(options?.headers);
+    if (nightDate) {
+      if (!/^[0-9a-f]{64}$/.test(nightKey)) throw Error('请使用完整的晚班专属链接。');
+      headers.set('X-Closing-Key',nightKey);
+    }
+    const response = await fetch(endpoint,{cache:'no-store',...options,headers});
     if (response.status === 409) throw new WorkspaceConflict('工作区已有新版本。');
     if (!response.headers.get('Content-Type')?.includes('application/json')) throw Error('请重新登录后再同步。');
     const data = await response.json();
     if (!response.ok) throw Error(data.error || '暂时无法同步，请稍后重试。');
+    if (nightDate && data.day !== nightDate) throw Error('已跨日，请刷新页面。');
     if (!Number.isSafeInteger(data.revision) || data.revision < 0) throw Error('无法读取工作区版本。');
     return {...data,workspace:validate(data.workspace)};
   }

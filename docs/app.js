@@ -1,6 +1,6 @@
 import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
-import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=closing';
+import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=night';
 import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance, manualTime, suggestTitles } from './attendance-data.js?v=course-picker';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
@@ -15,7 +15,9 @@ const cloudEnabled = document.querySelector('meta[name="taa-cloud-workspace"]') 
 const memberId = document.querySelector('meta[name="taa-member-id"]')?.content;
 const memberName = document.querySelector('meta[name="taa-member-name"]')?.content;
 const cloudScope = new URLSearchParams(location.search).get('scope') === 'personal' ? 'personal' : 'team';
-const cloud = cloudEnabled ? createCloudWorkspace(cloudScope, validateBackup) : null;
+const nightDate = document.querySelector('meta[name="taa-night"]')?.content;
+const nightKey = nightDate ? location.hash.slice(1) : '';
+const cloud = cloudEnabled ? createCloudWorkspace(cloudScope, validateBackup,nightDate,nightKey) : null;
 let cloudSnapshot;
 let cloudReading = false;
 let cloudWriting = false;
@@ -121,6 +123,10 @@ function change(next, message, restore = false) {
 
 function workspaceControls() {
   const controls = document.querySelector('#workspace-controls');
+  if (nightDate) {
+    controls.textContent = cloudWriting ? '正在保存…' : cloudProblem || (cloudSnapshot ? '七宝 · 团队共享' : '正在连接…');
+    return;
+  }
   if (!cloud) {
     controls.innerHTML = `<a class="button secondary" href="${sharedWorkspaceUrl}#calendar" target="_blank" rel="noopener">云端工作区</a>`;
     return;
@@ -135,6 +141,10 @@ function workspaceControls() {
 
 async function readCloud(quiet = false) {
   if (cloudReading || cloudWriting) return;
+  if (nightDate && nightDate !== shanghaiDate() && !closingDrafts.size && cloudSnapshot) {
+    location.reload();
+    return;
+  }
   cloudReading = true;
   try {
     const next = await cloud.read();
@@ -1082,10 +1092,10 @@ function plannerPage() {
     ${rows.length ? `<section class="panel"><div class="panel-head"><h2>场次明细</h2></div><div class="scroll" tabindex="0"><table class="table"><thead><tr><th>课程</th><th>日期</th><th>时间</th><th>时长</th><th>操作</th></tr></thead><tbody>${rows.map(item => `<tr><td>${html(item.title)}</td><td>${item.day}</td><td>${item.start}–${item.end}</td><td>${duration(item)} 分钟</td><td>${button('编辑','edit-plan','secondary small',`data-key="${html(item.id)}" aria-label="${html('编辑 ' + item.title)}"`)}</td></tr>`).join('')}</tbody></table></div></section>` : ''}`;
 }
 
-let closingDay = shanghaiDate();
+let closingDay = nightDate || shanghaiDate();
 const closingDrafts = new Map();
 let instructors = [];
-if (cloud) fetch('/workspace-api/instructors',{cache:'no-store'}).then(r=>r.json()).then(names=>{
+if (cloud) fetch(nightDate?'/night/teachers':'/workspace-api/instructors',{cache:'no-store',headers:nightDate?{'X-Closing-Key':nightKey}:{}}).then(r=>r.json()).then(names=>{
   if (!Array.isArray(names)) return;
   instructors = names;
   const list = document.getElementById('teachers');
@@ -1137,13 +1147,14 @@ function closingText(fields,today,tomorrow) {
   return lines.concat('','明天也要加油鸭🦆！').join('\n');
 }
 function closingPage() {
+  if(nightDate && !/^[0-9a-f]{64}$/.test(nightKey)) return empty('请使用完整的晚班专属链接。');
   const {today,tomorrow} = closingRows();
   const saved = closingRecord();
   const fields = closingDrafts.get(closingDay)?.fields || saved?.fields || {};
   const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
   const title = r=>`<strong>${r.start || '时间待定'}${r.end?'–'+r.end:''}　${html(r.title)}</strong>`;
   const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
-  return heading('晚班报告','Apple 七宝 · 北京时间 · 按报告日期查看和保存',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" value="${closingDay}">`) +
+  return heading('晚班报告','Apple 七宝 · 北京时间 · 按报告日期查看和保存',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
     `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
     <p class="status-text">默认按课表计场，取消的课程请勾选未开课。预约与到课分别计算，空白不计入场均。到课人数与课程统计同步。</p>
     ${today.length ? input('total','全天预约总人数（逐场填写预约时请留空）','',true,'placeholder="只知道合计时填这里"') : ''}
@@ -1261,7 +1272,7 @@ window.addEventListener('beforeunload',e=>{if(closingDrafts.size){e.preventDefau
 const pages = {closing:closingPage, calendar: calendarPage, attendance: attendancePage, ideas: ideasPage, roadmap: roadmapPage, planner: plannerPage};
 function render() {
   const name = location.hash.slice(1);
-  const active = Object.hasOwn(pages,name) ? name : 'calendar';
+  const active = nightDate ? 'closing' : Object.hasOwn(pages,name) ? name : 'calendar';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.dataset.page === active) link.setAttribute('aria-current','page');
     else link.removeAttribute('aria-current');

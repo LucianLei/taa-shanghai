@@ -123,3 +123,50 @@ export async function workspace(request, env, scope, actor) {
         .bind(payload,updatedAt,scope,input.revision).first();
   return saved ? json({revision:saved.revision,workspace:data,updatedAt}) : json({error:'工作区已更新。'},409);
 }
+
+export async function sharedClosing(request,env,today,getSessions) {
+  const stored=await readWorkspace(env,'team');
+  const data=stored ? JSON.parse(stored.payload) : empty();
+  const revision=stored?.revision ?? 0;
+  const visible = row=>row.day===today && row.store==='R705';
+  const rows=data.attendance.filter(visible);
+  const view=rev=>json({revision:rev,day:today,workspace:{...empty(),
+    attendance:data.attendance.filter(visible).map(r=>({...r,note:''})),
+    closings:(data.closings??[]).filter(r=>r.id===today)}});
+  if(request.method==='GET') return view(revision);
+  const denied=()=>json({error:'仅可填写七宝当日晚班报告。'},403);
+  if(request.method!=='PUT' || request.headers.get('Origin')!==new URL(request.url).origin ||
+      !request.headers.get('Content-Type')?.startsWith('application/json')) return denied();
+  const raw=await request.text();
+  if(raw.length>60000) return denied();
+  let input;
+  try {input=JSON.parse(raw);} catch {return denied();}
+  if(input?.revision!==revision) return json({error:'已有更新，请刷新。'},409);
+  const next=input.workspace;
+  if(!next || !validRecords(next) || next.closings.length!==1 || next.closings[0].id!==today ||
+    next.closings[0].text.length>10000 || next.attendance.length>80 ||
+    ['ideas','nodes','plan','ideaLikes','ideaComments'].some(k=>next[k].length)) return denied();
+  const known=new Map(rows.map(row=>[row.id,row]));
+  let sessions;
+  for(const row of next.attendance){
+    if(!visible(row)) return denied();
+    const existing=known.get(row.id);
+    if(existing){existing.count=row.count;continue;}
+    sessions ??= await getSessions(today);
+    const course=sessions[row.sessionId];
+    if(!course || course.removed || course.start!==row.start || course.title!==row.title) return denied();
+    data.attendance.push({id:row.id,title:course.title,day:today,start:course.start,store:'R705',
+      count:row.count,sessionId:row.sessionId,source:'manual',note:''});
+  }
+  const {fields,text}=next.closings[0];
+  data.closings=[{id:today,fields,text},...(data.closings??[]).filter(r=>r.id!==today)];
+  data.ideaLikes??=[];data.ideaComments??=[];
+  if(!validRecords(data)) return denied();
+  const payload=JSON.stringify(data);
+  if(new TextEncoder().encode(payload).length>maxBytes) return json({error:'团队工作区已满。'},413);
+  const time=new Date().toISOString();
+  const saved=revision===0 ?
+    await env.DB.prepare('INSERT INTO workspaces (scope,revision,payload,updated_at) VALUES (?,1,?,?) ON CONFLICT(scope) DO NOTHING RETURNING revision').bind('team',payload,time).first() :
+    await env.DB.prepare('UPDATE workspaces SET revision=revision+1,payload=?,updated_at=? WHERE scope=? AND revision=? RETURNING revision').bind(payload,time,'team',revision).first();
+  return saved ? view(saved.revision) : json({error:'工作区已更新。'},409);
+}
