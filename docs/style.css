@@ -539,3 +539,8 @@ main:has(#closing-form) .heading h1{
 #closing-form article .lead-picker,#closing-form article .lead-name{margin-top:6px}
 #closing-form article .closing-grid:has(.lead-picker){align-items:start}
 #closing-form .windows [data-window="4"]{grid-column:1/-1}
+
+.archive-status{justify-content:space-between;line-height:1.65;font-variant-numeric:tabular-nums}
+.archive-status .status-text{flex:1 1 360px}
+.archive-warning{margin-top:10px;padding:9px 12px;border-radius:9px;background:#fff4da;color:#754400;font-size:14px;line-height:1.55}
+@media(prefers-color-scheme:dark){.archive-warning{background:#3c301e;color:#ffd28c}}

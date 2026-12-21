@@ -1,4 +1,4 @@
-import { origins, readArchive, newest } from '../docs/archive.js';
+import { origins, readArchive, newest, archiveQuery } from '../docs/archive.js';
 import { json, workspace, sharedClosing, privateHeaders } from './workspace.mjs';
 import { escape, headers as pageHeaders, formErrorPage, formProof, loginPage, loginScript, membersPage, membersScript } from './site/auth-page.mjs';
 
@@ -114,9 +114,9 @@ async function members(request, env, user) {
 export async function serveArchive(request, env, path) {
   const file = path.slice('/data/'.length);
   if (!/^(index|\d{4}-\d{2})\.json$/.test(file)) return json({error:'无效日期'},404);
-  const tick = Math.floor(Date.now()/300000);
+  const query = archiveQuery(new URL(request.url).searchParams.get('refresh') === '1');
   const tasks = Object.entries(origins).map(([name,base]) =>
-    readArchive(file,name,signal => fetch(base+file+'?v='+tick,{
+    readArchive(file,name,signal => fetch(base+file+query,{
       signal, headers:{Accept:'application/json','User-Agent':'TAA-Shanghai-Archive'}
     })).catch(error => {
       console.warn('archive',name,file,error.name,error.message.slice(0,100));

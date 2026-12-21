@@ -1,4 +1,4 @@
-import { origins, readArchive, newest } from './archive.js';
+import { origins, readArchive, newest, archiveQuery, coverageRanges } from './archive.js?v=archive23';
 import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
 import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=night';
@@ -227,52 +227,68 @@ function validateBackup(data) {
 
 let syncedAt = '';
 const sourceLabel = name => ({github:'GitHub',pages:'GitHub Pages',snapshot:'部署备用课表',site:'本站'})[name] || '本站';
-async function getJSON(file) {
-  const local = readArchive(file, cloudEnabled?'site':'pages',signal =>
-    fetch(new URL(file,root),{cache:'no-store',signal}),9000);
-  if (!cloudEnabled) return local;
+const shanghaiTime = () => new Date(Date.now()+28800000).toISOString().slice(0,19).replace('T',' ');
+async function getJSON(file, manual) {
+  const query = archiveQuery(manual);
+  const pagesSite = root.href === origins.pages;
+  const localUrl = new URL(file,root);
+  localUrl.search = cloudEnabled ? (manual ? '?refresh=1' : '') : query;
+  const local = readArchive(file, pagesSite?'pages':'site',signal =>
+    fetch(localUrl,{cache:'no-store',signal}),9000);
+  if (!cloudEnabled && !pagesSite) return local;
   // Public JSON only. Never forward credentials, URL fragments or workspace identifiers.
-  const direct = Object.entries(origins).map(([name,base]) => readArchive(file,name,signal =>
-    fetch(base+file+'?v='+Math.floor(Date.now()/300000),{
+  const direct = Object.entries(origins).filter(([,base])=>base!==root.href).map(([name,base]) =>
+    readArchive(file,name,signal => fetch(base+file+query,{
       signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'
     })));
   return newest([...direct,local]);
 }
 
-async function loadIndex(background = false) {
+async function loadIndex(mode = 'initial') {
   if (checkingArchive) return;
+  const manual = mode === 'manual';
   checkingArchive = true;
   lastArchiveCheck = Date.now();
-  if (!background && index) render();
+  if (manual) { archiveError = ''; render(); }
+  let feedback;
   try {
-    const result = await getJSON('index.json');
-    const {data,snapshot,source} = result;
-    if (index && data.attempted < index.attempted) throw Error('归档版本较旧');
-    const updated = data.attempted !== index?.attempted;
-    index = {...data,snapshot,source};
+    const result = await getJSON('index.json',manual);
+    const {data,snapshot,source,stamp} = result;
+    if (index && (stamp < index.stamp || index.months.some(m=>!data.months.includes(m))))
+      throw Error('归档版本较旧');
+    const updated = stamp !== index?.stamp;
+    index = {...data,snapshot,source,stamp};
     archiveError = '';
-    syncedAt = new Date(Date.now()+28800000).toISOString().slice(11,19);
-    for (const [key,entry] of months) {
-      if (updated || !background || entry.error || entry.snapshot || entry.stale) entry.reload = true;
+    for (const entry of months.values()) {
+      if (updated || manual || entry.error || entry.snapshot || entry.stale) entry.reload = true;
     }
-    refreshData();
+    const entries = await refreshData(manual);
+    if (entries.some(entry=>entry.error || entry.stale)) {
+      feedback = '部分月份未能同步，请查看课表提示。';
+    } else {
+      syncedAt = shanghaiTime();
+      feedback = snapshot || entries.some(entry=>entry.snapshot) ? '已载入部署备用课表。' :
+        updated ? '已载入新归档。' : '检查完成，归档时间未变化。';
+    }
   } catch {
-    archiveError = '未能同步最新课表，请稍后重试。';
+    archiveError = index ? '未能同步最新课表，已保留上次可用记录。' : '未能同步最新课表，请稍后重试。';
+    feedback = archiveError;
   } finally {
     checkingArchive = false;
     render();
+    if (manual) toast(feedback);
   }
 }
 
-function fetchMonth(month) {
+function fetchMonth(month, manual = false) {
   const old = months.get(month);
   if (!old || old.reload) {
-    const entry = {data:old?.data || null, source:old?.source, stamp:old?.stamp, loading:true};
+    const entry = {data:old?.data || null, source:old?.source, stamp:old?.stamp, snapshot:old?.snapshot, loading:true};
     months.set(month, entry);
-    entry.ready = getJSON(month + '.json').then(result => {
+    entry.ready = getJSON(month + '.json',manual).then(result => {
       if (result.stamp < old?.stamp) throw Error('月份版本较旧');
       Object.assign(entry,result);
-      const expected = Object.values(index.results).map(r=>r.lastSuccess).filter(Boolean).sort().at(-1);
+      const expected = index.stores.map(store=>index.results[store.id].lastSuccess).filter(Boolean).sort().at(-1);
       entry.stale = !!expected && month >= expected.slice(0,7) && entry.stamp < Date.parse(expected);
     }).catch(() => { entry.error = true; }).finally(()=>{ entry.loading=false; render(); });
   }
@@ -281,12 +297,14 @@ function fetchMonth(month) {
 
 function dates(state) { return Array.from({length: state.span}, (_, offset) => addDays(state.day, offset)); }
 
-function refreshData() {
-  if (!index) return;
+async function refreshData(manual = false) {
+  if (!index) return [];
   const listed = [...dates(compare), attendance.day, closingDay, addDays(closingDay,1)].map(day => day.slice(0, 7));
   const currentMonth = shanghaiDate().slice(0, 7);
   listed.push(currentMonth, addDays(shanghaiDate(), 14).slice(0, 7));
-  for (const month of new Set(listed)) if (index.months.includes(month)) fetchMonth(month);
+  const needed = [...new Set(listed)].filter(month => index.months.includes(month));
+  await Promise.all(needed.map(month=>fetchMonth(month,manual)));
+  return needed.map(month=>months.get(month));
 }
 
 function storeOf(number) {
@@ -491,24 +509,29 @@ function calendarPage() {
   const monthEntries = [...new Set(dayList.map(day => day.slice(0,7)))].filter(month => index.months.includes(month)).map(month => months.get(month));
   const loading = monthEntries.some(entry => !entry || (!entry.data && !entry.error));
   const error = monthEntries.some(entry => entry?.error);
-  const warnings = Object.values(index.results).filter(item => item.error).length;
+  const failedStores = index.stores.filter(store => index.results[store.id].error);
   const busy = checkingArchive || monthEntries.some(e=>e?.loading);
   const covered = dayList.filter(day=>compare.stores.every(id=>archived(day,id)));
-  const coverageText = covered.length ? covered[0]+' 至 '+covered.at(-1)+'（'+covered.length+'/'+dayList.length+' 天）' : '暂无';
+  const coverageText = (coverageRanges(covered) || '暂无') + '（'+covered.length+'/'+dayList.length+' 天）';
   const sources = [...new Set([index.source,...monthEntries.map(e=>e?.source)].filter(Boolean).map(sourceLabel))];
-  const currentStatus = `最近抓取 <strong>${html(displayDate(index.attempted))}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功 · 数据源 ${sources.join(' / ')} · 索引同步 ${syncedAt}（上海时间）`;
   const usingSnapshot = index.snapshot || monthEntries.some(entry => entry?.snapshot);
-  const delayed = Date.now() - Date.parse(index.attempted) > 6 * 60 * 60 * 1000;
+  const delayed = Date.now() - index.stamp > 6 * 60 * 60 * 1000;
   const warning = [archiveError,usingSnapshot && '正在使用部署备用课表。',
-    delayed && '已超过 6 小时未抓取。', warnings && '部分门店抓取失败，已保留上次记录。',
+    delayed && '已超过 6 小时未收到新归档。', failedStores.length && failedStores.map(s=>s.name).join('、')+'抓取失败，已有记录仍可查看。',
     error && '部分月份同步失败，已保留可用记录。',monthEntries.some(e=>e?.stale) && '月度课表落后于最新索引。',
     !busy && covered.length < dayList.length && '所选日期未全部归档，空白不代表没有课程。'].filter(Boolean).join(' ');
   return intro + `<section class="panel filters" aria-label="课表筛选">
     <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
-    <div class="filter-row"><span class="status-text">${currentStatus}</span>${button(busy?'正在刷新…':'刷新课表','retry','secondary small',busy?'disabled':'')}</div>
-    <div class="filter-row status-text" aria-live="polite">所选门店共同覆盖 · ${busy?'正在核对…':coverageText} · 每 3 小时计划抓取一次</div>
-    ${warning ? `<div class="filter-row" role="status">${html(warning)}</div>` : ''}
+    <div class="filter-row archive-status" aria-live="polite" aria-busy="${busy}">
+      <div class="status-text">
+        <p><strong>最近同步 ${syncedAt || (busy?'正在同步…':'暂无')}</strong> · 数据源 ${html(sources.join(' / '))}</p>
+        <p>最近抓取 ${html(displayDate(index.attempted))} · ${index.stores.length - failedStores.length}/${index.stores.length} 家成功 · 每 3 小时一次（上海时间）</p>
+        <p>所选门店共同覆盖 · ${busy?'正在核对…':coverageText}</p>
+      </div>
+      ${button(busy?'正在刷新…':'刷新课表','retry','secondary',busy?'disabled':'')}
+    </div>
+    ${warning ? `<p class="archive-warning" role="status">${html(warning)}</p>` : ''}
   </section>
   ${focusedCourseSummary(rows,dayList,loading)}
   ${mobileCalendar(dayList,all)}
@@ -952,7 +975,7 @@ function importAttendance() {
       const parsed = parseAttendance(source,stores,attendance.store);
       const listed = [...new Set(parsed.filter(row => !row.problem).map(row => row.day.slice(0,7)))];
       await Promise.all(listed.filter(month => index?.months.includes(month)).map(month => {
-        if (months.get(month)?.error) months.delete(month);
+        if (months.get(month)?.error) months.get(month).reload = true;
         return fetchMonth(month);
       }));
       if (dialog.open && dialog.querySelector('[name="paste"]') === formPaste) reviewAttendance(parsed);
@@ -1648,7 +1671,7 @@ function scheduleExport(initialStore) {
 
   preview();
   Promise.all(archiveMonths.map(month => {
-    if (months.get(month)?.error) months.delete(month);
+    if (months.get(month)?.error) months.get(month).reload = true;
     return fetchMonth(month);
   })).then(() => {
     loading = false;
@@ -1696,7 +1719,7 @@ document.addEventListener('click', event => {
   switch (action) {
     case 'cloud-retry': readCloud(); break;
     case 'retry':
-      loadIndex();
+      loadIndex('manual');
       break;
     case 'shift': current.day = addDays(current.day, current.span * Number(value)); navigate(); break;
     case 'today': current.day = monday(shanghaiDate()); navigate(); break;
@@ -2077,9 +2100,10 @@ render();
 loadIndex();
 function refreshArchive() {
   if (document.hidden || dialog.open || drag || Date.now() - lastArchiveCheck < 5 * 60 * 1000) return;
-  if (document.querySelector('[data-page="calendar"][aria-current="page"]')) loadIndex(true);
+  if (document.querySelector('[data-page="calendar"][aria-current="page"]')) loadIndex('background');
 }
 window.addEventListener('pageshow',refreshArchive);
+window.addEventListener('online',()=>{ lastArchiveCheck = 0; refreshArchive(); });
 document.addEventListener('visibilitychange',refreshArchive);
 setInterval(refreshArchive, 5 * 60 * 1000);
 if (cloud) {
