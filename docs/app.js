@@ -494,9 +494,9 @@ function calendarPage() {
   const warnings = Object.values(index.results).filter(item => item.error).length;
   const busy = checkingArchive || monthEntries.some(e=>e?.loading);
   const covered = dayList.filter(day=>compare.stores.every(id=>archived(day,id)));
-  const coverage = covered.length ? covered[0]+' 至 '+covered.at(-1)+'（'+covered.length+'/'+dayList.length+' 天）' : '暂无';
+  const coverageText = covered.length ? covered[0]+' 至 '+covered.at(-1)+'（'+covered.length+'/'+dayList.length+' 天）' : '暂无';
   const sources = [...new Set([index.source,...monthEntries.map(e=>e?.source)].filter(Boolean).map(sourceLabel))];
-  const currentStatus = \`最近抓取 <strong>\${html(displayDate(index.attempted))}</strong> · \${index.stores.length - warnings}/\${index.stores.length} 家成功 · 数据源 \${sources.join(' / ')} · 索引同步 \${syncedAt}（上海时间）\`;
+  const currentStatus = `最近抓取 <strong>${html(displayDate(index.attempted))}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功 · 数据源 ${sources.join(' / ')} · 索引同步 ${syncedAt}（上海时间）`;
   const usingSnapshot = index.snapshot || monthEntries.some(entry => entry?.snapshot);
   const delayed = Date.now() - Date.parse(index.attempted) > 6 * 60 * 60 * 1000;
   const warning = [archiveError,usingSnapshot && '正在使用部署备用课表。',
@@ -507,7 +507,7 @@ function calendarPage() {
     <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
     <div class="filter-row"><span class="status-text">${currentStatus}</span>${button(busy?'正在刷新…':'刷新课表','retry','secondary small',busy?'disabled':'')}</div>
-    <div class="filter-row status-text" aria-live="polite">所选门店共同覆盖 · ${busy?'正在核对…':coverage} · 每 3 小时计划抓取一次</div>
+    <div class="filter-row status-text" aria-live="polite">所选门店共同覆盖 · ${busy?'正在核对…':coverageText} · 每 3 小时计划抓取一次</div>
     ${warning ? `<div class="filter-row" role="status">${html(warning)}</div>` : ''}
   </section>
   ${focusedCourseSummary(rows,dayList,loading)}
