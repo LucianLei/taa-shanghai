@@ -1,3 +1,4 @@
+import { origins, readArchive, newest } from './archive.js';
 import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
 import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=night';
@@ -224,44 +225,56 @@ function validateBackup(data) {
   return {closings,ideas:data.ideas,nodes:data.nodes,plan:data.plan,attendance:records,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
 }
 
-async function getJSON(url) {
-  const response = await fetch(url, {cache: 'no-store', signal:AbortSignal.timeout(20000)});
-  if (!response.ok) throw Error(response.status);
-  return {data:await response.json(), snapshot:response.headers.get('X-Archive-Source') === 'snapshot'};
+let syncedAt = '';
+const sourceLabel = name => ({github:'GitHub',pages:'GitHub Pages',snapshot:'部署备用课表',site:'本站'})[name] || '本站';
+async function getJSON(file) {
+  const local = readArchive(file, cloudEnabled?'site':'pages',signal =>
+    fetch(new URL(file,root),{cache:'no-store',signal}),9000);
+  if (!cloudEnabled) return local;
+  // Public JSON only. Never forward credentials, URL fragments or workspace identifiers.
+  const direct = Object.entries(origins).map(([name,base]) => readArchive(file,name,signal =>
+    fetch(base+file+'?v='+Math.floor(Date.now()/300000),{
+      signal,credentials:'omit',referrerPolicy:'no-referrer',cache:'no-store'
+    })));
+  return newest([...direct,local]);
 }
 
 async function loadIndex(background = false) {
   if (checkingArchive) return;
   checkingArchive = true;
   lastArchiveCheck = Date.now();
+  if (!background && index) render();
   try {
-    const {data,snapshot} = await getJSON(new URL('index.json', root));
+    const result = await getJSON('index.json');
+    const {data,snapshot,source} = result;
     if (index && data.attempted < index.attempted) throw Error('归档版本较旧');
     const updated = data.attempted !== index?.attempted;
-    if (background && !updated && !archiveError && !snapshot && !index.snapshot &&
-        ![...months.values()].some(entry => entry.error || entry.snapshot)) return;
-    if (updated) months.clear();
-    else for (const [month,entry] of months) if (entry.error || entry.snapshot) months.delete(month);
-    index = {...data,snapshot};
+    index = {...data,snapshot,source};
     archiveError = '';
+    syncedAt = new Date(Date.now()+28800000).toISOString().slice(11,19);
+    for (const [key,entry] of months) {
+      if (updated || !background || entry.error || entry.snapshot || entry.stale) entry.reload = true;
+    }
+    refreshData();
   } catch {
-    archiveError = '无法读取最新课表，请稍后重试。';
+    archiveError = '未能同步最新课表，请稍后重试。';
   } finally {
     checkingArchive = false;
+    render();
   }
-  render();
-  refreshData();
 }
 
 function fetchMonth(month) {
-  if (!months.has(month)) {
-    const entry = {data: null, error: false};
+  const old = months.get(month);
+  if (!old || old.reload) {
+    const entry = {data:old?.data || null, source:old?.source, stamp:old?.stamp, loading:true};
     months.set(month, entry);
-    entry.ready = getJSON(new URL(month + '.json', root)).then(({data,snapshot}) => {
-      entry.data = data;
-      entry.snapshot = snapshot;
-    })
-      .catch(() => { entry.error = true; }).finally(render);
+    entry.ready = getJSON(month + '.json').then(result => {
+      if (result.stamp < old?.stamp) throw Error('月份版本较旧');
+      Object.assign(entry,result);
+      const expected = Object.values(index.results).map(r=>r.lastSuccess).filter(Boolean).sort().at(-1);
+      entry.stale = !!expected && month >= expected.slice(0,7) && entry.stamp < Date.parse(expected);
+    }).catch(() => { entry.error = true; }).finally(()=>{ entry.loading=false; render(); });
   }
   return months.get(month).ready;
 }
@@ -479,16 +492,23 @@ function calendarPage() {
   const loading = monthEntries.some(entry => !entry || (!entry.data && !entry.error));
   const error = monthEntries.some(entry => entry?.error);
   const warnings = Object.values(index.results).filter(item => item.error).length;
-  const currentStatus = `最近抓取 <strong>${displayDate(index.attempted)}</strong> · ${index.stores.length - warnings}/${index.stores.length} 家成功`;
+  const busy = checkingArchive || monthEntries.some(e=>e?.loading);
+  const covered = dayList.filter(day=>compare.stores.every(id=>archived(day,id)));
+  const coverage = covered.length ? covered[0]+' 至 '+covered.at(-1)+'（'+covered.length+'/'+dayList.length+' 天）' : '暂无';
+  const sources = [...new Set([index.source,...monthEntries.map(e=>e?.source)].filter(Boolean).map(sourceLabel))];
+  const currentStatus = \`最近抓取 <strong>\${html(displayDate(index.attempted))}</strong> · \${index.stores.length - warnings}/\${index.stores.length} 家成功 · 数据源 \${sources.join(' / ')} · 索引同步 \${syncedAt}（上海时间）\`;
   const usingSnapshot = index.snapshot || monthEntries.some(entry => entry?.snapshot);
-  const delayed = Date.now() - Date.parse(index.attempted) > 36 * 60 * 60 * 1000;
-  const warning = archiveError || (usingSnapshot ? '正在显示部署时的备用课表，部分日期可能缺失。' :
-    delayed ? '课表已超过 36 小时未更新。' : warnings ? '部分门店抓取失败，已保留上次记录。' : '');
+  const delayed = Date.now() - Date.parse(index.attempted) > 6 * 60 * 60 * 1000;
+  const warning = [archiveError,usingSnapshot && '正在使用部署备用课表。',
+    delayed && '已超过 6 小时未抓取。', warnings && '部分门店抓取失败，已保留上次记录。',
+    error && '部分月份同步失败，已保留可用记录。',monthEntries.some(e=>e?.stale) && '月度课表落后于最新索引。',
+    !busy && covered.length < dayList.length && '所选日期未全部归档，空白不代表没有课程。'].filter(Boolean).join(' ');
   return intro + `<section class="panel filters" aria-label="课表筛选">
     <div class="filter-row"><span class="filter-label">选择门店</span><div class="chips">${index.stores.map(store => chip(storeLabel(store.id), 'store', compare.stores.includes(store.id), `data-value="${store.id}" style="${tone(store.id)}"`)).join('')}</div><span class="status-text">已选 ${compare.stores.length}/3</span></div>
     <div class="filter-row"><span class="filter-label">查看时段</span>${rangeControls(compare,'compare')}<div class="chips">${chip('同周并排','layout',compare.layout === 'side','data-value="side"')}${chip('按店分行','layout',compare.layout === 'stack','data-value="stack"')}</div></div>
-    <div class="filter-row"><span class="status-text">${currentStatus}</span></div>
-    ${warning ? `<div class="filter-row" role="status">${html(warning)}${button('重新读取','retry','secondary small')}</div>` : ''}
+    <div class="filter-row"><span class="status-text">${currentStatus}</span>${button(busy?'正在刷新…':'刷新课表','retry','secondary small',busy?'disabled':'')}</div>
+    <div class="filter-row status-text" aria-live="polite">所选门店共同覆盖 · ${busy?'正在核对…':coverage} · 每 3 小时计划抓取一次</div>
+    ${warning ? `<div class="filter-row" role="status">${html(warning)}</div>` : ''}
   </section>
   ${focusedCourseSummary(rows,dayList,loading)}
   ${mobileCalendar(dayList,all)}
@@ -1676,7 +1696,6 @@ document.addEventListener('click', event => {
   switch (action) {
     case 'cloud-retry': readCloud(); break;
     case 'retry':
-      for (const [month, entry] of months) if (entry.error) months.delete(month);
       loadIndex();
       break;
     case 'shift': current.day = addDays(current.day, current.span * Number(value)); navigate(); break;

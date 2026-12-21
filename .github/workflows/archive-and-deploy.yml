@@ -1,7 +1,7 @@
 name: Archive Shanghai sessions and deploy
 on:
   schedule:
-    - cron: '23 22 * * *' # 06:23 Asia/Shanghai, the following day
+    - cron: '23 */3 * * *' # Shanghai 02:23, 05:23, ..., 23:23
   workflow_dispatch:
   push:
     branches: [main]

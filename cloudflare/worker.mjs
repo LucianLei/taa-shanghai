@@ -1,3 +1,4 @@
+import { origins, readArchive, newest } from '../docs/archive.js';
 import { json, workspace, sharedClosing, privateHeaders } from './workspace.mjs';
 import { escape, headers as pageHeaders, formErrorPage, formProof, loginPage, loginScript, membersPage, membersScript } from './site/auth-page.mjs';
 
@@ -110,38 +111,24 @@ async function members(request, env, user) {
 }
 
 // Only public archive paths reach this function. Never forward member cookies.
-async function serveArchive(request, env, path) {
-  const isIndex = path === '/data/index.json';
-  const sources = [
-    ['github', 'https://raw.githubusercontent.com/LucianLei/taa-shanghai/main/docs'],
-    ['pages', 'https://lucianlei.github.io/taa-shanghai'],
-    ['snapshot', null]
-  ];
-  const candidates = await Promise.all(sources.map(async ([source, origin]) => {
-    try {
-      const response = origin
-        ? await fetch(origin + path, {
-          headers: {'User-Agent':'TAA-Shanghai-Archive', Accept:'application/json'},
-          redirect:'error', signal:AbortSignal.timeout(5000), cf:{cacheTtl:300}
-        })
-        : await env.ASSETS.fetch(new URL(path, request.url).href);
-      if (!response.ok) return null;
-      const body = await response.text();
-      const data = JSON.parse(body);
-      const stamp = isIndex ? data.attempted : Object.values(data)
-        .flatMap(day => Object.values(day).map(record => record.checked)).sort().at(-1);
-      if (!Number.isFinite(Date.parse(stamp))) return null;
-      if (isIndex && (!Array.isArray(data.months) || !data.stores?.length || !data.results)) return null;
-      return {source, body, stamp};
-    } catch {
-      return null;
-    }
-  }));
-  const latest = candidates.filter(Boolean).sort((a,b) => b.stamp.localeCompare(a.stamp))[0];
-  if (!latest) return json({error:'暂时无法读取课表归档。'},503);
-  return new Response(request.method === 'HEAD' ? null : latest.body, {headers:{
-    ...privateHeaders, 'Content-Type':'application/json;charset=utf-8', 'X-Archive-Source':latest.source
-  }});
+export async function serveArchive(request, env, path) {
+  const file = path.slice('/data/'.length);
+  if (!/^(index|\d{4}-\d{2})\.json$/.test(file)) return json({error:'无效日期'},404);
+  const tick = Math.floor(Date.now()/300000);
+  const tasks = Object.entries(origins).map(([name,base]) =>
+    readArchive(file,name,signal => fetch(base+file+'?v='+tick,{
+      signal, headers:{Accept:'application/json','User-Agent':'TAA-Shanghai-Archive'}
+    })).catch(error => {
+      console.warn('archive',name,file,error.name,error.message.slice(0,100));
+      throw error;
+    }));
+  tasks.push(readArchive(file,'snapshot',()=>env.ASSETS.fetch(new URL(path,request.url).href)));
+  try {
+    const latest = await newest(tasks);
+    return new Response(request.method==='HEAD'?null:JSON.stringify(latest.data),{headers:{
+      ...privateHeaders,'Content-Type':'application/json;charset=utf-8','X-Archive-Source':latest.source
+    }});
+  } catch { return json({error:'暂时无法读取课表归档。'},503); }
 }
 
 async function appPage(request, env, url, user) {
