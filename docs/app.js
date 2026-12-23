@@ -648,7 +648,7 @@ function reportCharts(stats,from) {
         <div class="aa-week">${dayBars}</div></section>
       <section><h3>按开课时段 · ${name}</h3><div class="aa-times">${timeBars}</div></section>
     </div>
-    <p class="aa-note">仅统计已保存的场次。0 表示无人到课，— 表示没有符合条件的记录。时段按开课时间划分，包含起点、不含终点。</p>`;
+    <p class="aa-note">仅统计已保存的场次。已取消课程不计入开课数和场均，— 表示没有符合条件的记录。时段按开课时间划分，包含起点、不含终点。</p>`;
 }
 
 function reportRanking(ranking) {
@@ -684,6 +684,7 @@ function reportRanking(ranking) {
 }
 
 function isCancelled(row) {
+  if(row.count===0) return true;
   if(row.store!=='R705') return false;
   const fields=workspace.closings.find(r=>r.id===row.day)?.fields;
   return Boolean(fields?.['skip-session-'+row.sessionId] || fields?.['skip-record-'+row.id]);
@@ -707,7 +708,7 @@ function attendanceSummary() {
     ['场均人数',summary.average?.toFixed(1),'人','中位数 '+(stats.median ?? '—')+' 人'],
     ['到课人次',fmt(summary.total),'人次',ranking.length+' 门课程'],
     ['已登记场次',fmt(summary.sessions),'场',stats.dates+' 天有记录'],
-    ['零人场次',stats.zero,'场','占已登记场次 '+(100*stats.zero/(summary.sessions||1)).toFixed(1)+'%']
+    ['已取消',attendanceReport(workspace.attendance.filter(isCancelled),{...report,from,to,store}).summary.sessions,'场','不计入开课数和场均']
   ];
   return `<section class="panel aa-report" id="aa-report" tabindex="-1">
     <div class="panel-head"><h2>到课人数汇总 <span>${storeLabel(store)}</span></h2>
@@ -752,16 +753,17 @@ function attendancePage() {
     </div>
     ${button('补录课程','attendance-manual','secondary small')}</div></div>
     ${rows.length ? `<form id="attendance-entry" class="attendance-entry" data-scope="${attendanceScope()}">
-    <p class="entry-tip">按回车填下一行，也可粘贴一行或一列人数。留空保留原记录，没人到课请填 0。</p>
+    <p class="entry-tip">按回车填下一行，也可粘贴一行或一列人数。留空保留原记录，填 0 表示已取消。</p>
     <table class="table attendance-table">
       <thead><tr><th scope="col">开始</th><th scope="col">课程</th><th scope="col">到课人数</th></tr></thead>
       <tbody>${rows.map(row => {
         const record = row.record;
         const cancelled = record && isCancelled(record);
+        const locked = cancelled && record.store==='R705' && workspace.closings.find(r=>r.id===record.day)?.fields?.['skip-'+row.key];
         const label = cancelled ? '已取消' : !record ? '待填写' : record.source === 'import' ? record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : record.sessionId ? '已登记' : '手动补录';
         return `<tr><td>${row.start || '—'}</td><td>${html(row.title)}
           ${record?.note ? `<small class="record-note">${html(record.note)}</small>` : ''}</td>
-          <td><input class="entry-count" ${cancelled?'disabled':''} inputmode="numeric" enterkeyhint="next" autocomplete="off"
+          <td><input class="entry-count" ${locked?'disabled':''} inputmode="numeric" enterkeyhint="next" autocomplete="off"
             aria-label="${html([row.start,row.title,'到课人数'].join(' '))}" data-key="${html(row.key)}"
             data-saved="${record?.count ?? ''}" value="${html(drafts?.get(row.key)?.value ?? record?.count ?? '')}" placeholder="—">
             <small data-label="${label}">${label}</small></td></tr>`;
@@ -1213,7 +1215,9 @@ function reportNumber(n){
   return (n<20?'':digits[Math.floor(n/10)])+'十'+(n%10?digits[n%10]:'');
 }
 function closingText(fields,today,tomorrow) {
-  const held=today.filter(r=>!fields['skip-'+r.key]);
+  const actual=r=>fields['actual-'+r.key] ?? r.record?.count;
+  const cancelled=today.filter(r=>fields['skip-'+r.key] || attendanceCount(actual(r) ?? '')===0).length;
+  const held=today.filter(r=>!fields['skip-'+r.key] && attendanceCount(actual(r))>0);
   const now=new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
   const date=new Date(closingDay+'T00:00:00Z');
   const lines=['🌈 Today at Apple · 七宝',
@@ -1222,12 +1226,12 @@ function closingText(fields,today,tomorrow) {
   const values=held.map(r=>fields['actual-'+r.key] ?? r.record?.count).filter(v=>v!=='' && v!=null);
   const total=values.reduce((sum,n)=>sum+Number(n),0);
   const count=today.length || archived(closingDay,'R705') ? held.length+' 场':'暂无课表';
-  const cancelled=today.length-held.length;
+  const pending=today.length-cancelled-held.length;
   const goal=8;
   const average=values.length?(total/values.length).toFixed(1):'—';
-  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length || (today.length && !held.length)?total:'—')+' 人','📚 今日开课数量　'+count);
+  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length || cancelled?total:'—')+' 人','📚 今日开课数量　'+count);
   if(cancelled) lines.push('已取消　'+cancelled+' 场');
-  if(values.length<held.length) lines.push(`（已填 ${values.length}/${held.length} 场，仅统计已填场次）`);
+  if(pending) lines.push(`（还有 ${pending} 场待填写）`);
   if(values.length){
     const ratio=total/(values.length*goal);
     const filled=Math.min(10,Math.round(ratio*10));
@@ -1255,13 +1259,17 @@ function closingPage() {
   const {today,tomorrow} = closingRows();
   const saved = closingRecord();
   const fields = {...(closingDrafts.get(closingDay)?.fields || saved?.fields || {})};
-  for(const r of today) if(fields['skip-'+r.key]) fields['actual-'+r.key]='0';
+  for(const r of today){
+    const key='actual-'+r.key;
+    if(attendanceCount(fields[key] ?? r.record?.count ?? '')===0) fields['skip-'+r.key]='on';
+    if(fields['skip-'+r.key]) fields[key]='0';
+  }
   const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
   const title = r=>`<span class="course-hour">${r.start || '时间待定'}${r.end?'–'+r.end:''}</span><strong>${html(r.title)}</strong>`;
   const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
   return heading('晚班报告','Apple 七宝 · 北京时间',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
     `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
-    <p class="status-text">因系统原因取消的课程请勾选「已取消」，自动记为 0 人，不计入开课数和场均。正常开课但无人参加请直接填 0，计入场均。空白不计入场均。</p>
+    <p class="status-text">因系统原因取消的课程请勾选「已取消」，自动记为 0 人，不计入开课数和场均。填写 0 也表示已取消。未填写的课程不计入开课数和场均。</p>
     ${today.map(r=>`<article>${title(r)}<div class="closing-grid">
       ${input('actual-'+r.key,'实际参与人数',r.record?.count ?? '',true,fields['skip-'+r.key]?'readonly':r.record?'required':'')}
       <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 已取消</label></div></article>`).join('') || missing(closingDay)}</section>
@@ -1310,6 +1318,12 @@ function updateClosing(form) {
 page.addEventListener('input',e=>{
   if(e.target.form?.id==='closing-form') {
     if(e.target.matches('.lead-picker')) return;
+    if(e.target.name.startsWith('actual-') && attendanceCount(e.target.value)===0){
+      const box=e.target.form.elements.namedItem('skip-'+e.target.name.slice(7));
+      box.checked=true;
+      e.target.readOnly=true;
+      e.target.dataset.previous='';
+    }
     if(e.target.name.startsWith('skip-')){
       const input=e.target.form.elements.namedItem('actual-'+e.target.name.slice(5));
       input.readOnly=e.target.checked;
@@ -1385,6 +1399,7 @@ page.addEventListener('submit',async e=>{
   const text=closingText(fields,today,tomorrow);
   for(const r of today){
     const count=fields['skip-'+r.key]?0:attendanceCount(fields['actual-'+r.key]);
+    if(count===0) fields['skip-'+r.key]='on';
     delete fields['actual-'+r.key];
     if(count===null || count===r.record?.count) continue;
     records=replaceRecord(records,r.record,r.record?{...r.record,count}:
