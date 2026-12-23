@@ -76,7 +76,7 @@ export function parseAttendance(text, stores, defaultStore) {
       note.length > 1500 ? '备注超过 1500 字' : '';
     return [{line:index+2,store,day,start,title,count,note,problem}];
   });
-  if (!output.length) throw Error('还没有填写人数。填写 0 可记录无人到课。');
+  if (!output.length) throw Error('还没有填写人数。填写 0 表示课程已取消。');
   return output;
 }
 
