@@ -683,10 +683,16 @@ function reportRanking(ranking) {
       <tbody>${rows}</tbody></table></div>`;
 }
 
+function isCancelled(row) {
+  if(row.store!=='R705') return false;
+  const fields=workspace.closings.find(r=>r.id===row.day)?.fields;
+  return Boolean(fields?.['skip-session-'+row.sessionId] || fields?.['skip-record-'+row.id]);
+}
+
 function attendanceSummary() {
   const {store} = attendance;
   const {from,to} = reportRange();
-  const stats = attendanceReport(workspace.attendance,{...report,from,to,store});
+  const stats = attendanceReport(workspace.attendance.filter(r=>!isCancelled(r)),{...report,from,to,store});
   const {summary,ranking,titles} = stats;
   const courses = [...titles].sort((a,b) => a[1].localeCompare(b[1],'zh'));
   if (report.course && !titles.has(report.course)) courses.push([report.course,'此课程暂无记录']);
@@ -751,10 +757,11 @@ function attendancePage() {
       <thead><tr><th scope="col">开始</th><th scope="col">课程</th><th scope="col">到课人数</th></tr></thead>
       <tbody>${rows.map(row => {
         const record = row.record;
-        const label = !record ? '待填写' : record.source === 'import' ? record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : record.sessionId ? '已登记' : '手动补录';
+        const cancelled = record && isCancelled(record);
+        const label = cancelled ? '已取消' : !record ? '待填写' : record.source === 'import' ? record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : record.sessionId ? '已登记' : '手动补录';
         return `<tr><td>${row.start || '—'}</td><td>${html(row.title)}
           ${record?.note ? `<small class="record-note">${html(record.note)}</small>` : ''}</td>
-          <td><input class="entry-count" inputmode="numeric" enterkeyhint="next" autocomplete="off"
+          <td><input class="entry-count" ${cancelled?'disabled':''} inputmode="numeric" enterkeyhint="next" autocomplete="off"
             aria-label="${html([row.start,row.title,'到课人数'].join(' '))}" data-key="${html(row.key)}"
             data-saved="${record?.count ?? ''}" value="${html(drafts?.get(row.key)?.value ?? record?.count ?? '')}" placeholder="—">
             <small data-label="${label}">${label}</small></td></tr>`;
@@ -1215,9 +1222,11 @@ function closingText(fields,today,tomorrow) {
   const values=held.map(r=>fields['actual-'+r.key] ?? r.record?.count).filter(v=>v!=='' && v!=null);
   const total=values.reduce((sum,n)=>sum+Number(n),0);
   const count=today.length || archived(closingDay,'R705') ? held.length+' 场':'暂无课表';
+  const cancelled=today.length-held.length;
   const goal=8;
   const average=values.length?(total/values.length).toFixed(1):'—';
-  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length?total:'—')+' 人','📚 今日开课数量　'+count);
+  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length || (today.length && !held.length)?total:'—')+' 人','📚 今日开课数量　'+count);
+  if(cancelled) lines.push('已取消　'+cancelled+' 场');
   if(values.length<held.length) lines.push(`（已填 ${values.length}/${held.length} 场，仅统计已填场次）`);
   if(values.length){
     const ratio=total/(values.length*goal);
@@ -1245,16 +1254,17 @@ function closingPage() {
   if(nightDate && !/^[0-9a-f]{64}$/.test(nightKey)) return empty('请使用完整的晚班专属链接。');
   const {today,tomorrow} = closingRows();
   const saved = closingRecord();
-  const fields = closingDrafts.get(closingDay)?.fields || saved?.fields || {};
+  const fields = {...(closingDrafts.get(closingDay)?.fields || saved?.fields || {})};
+  for(const r of today) if(fields['skip-'+r.key]) fields['actual-'+r.key]='0';
   const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
   const title = r=>`<span class="course-hour">${r.start || '时间待定'}${r.end?'–'+r.end:''}</span><strong>${html(r.title)}</strong>`;
   const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
   return heading('晚班报告','Apple 七宝 · 北京时间',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
     `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
-    <p class="status-text">只填实际参与人数。空白和未开课不计入场均，0 人计入。</p>
+    <p class="status-text">因系统原因取消的课程请勾选「已取消」，自动记为 0 人，不计入开课数和场均。正常开课但无人参加请直接填 0，计入场均。空白不计入场均。</p>
     ${today.map(r=>`<article>${title(r)}<div class="closing-grid">
-      ${input('actual-'+r.key,'实际参与人数',r.record?.count ?? '',true,r.record?'required':'')}
-      <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 未开课</label></div></article>`).join('') || missing(closingDay)}</section>
+      ${input('actual-'+r.key,'实际参与人数',r.record?.count ?? '',true,fields['skip-'+r.key]?'readonly':r.record?'required':'')}
+      <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 已取消</label></div></article>`).join('') || missing(closingDay)}</section>
     <section class="panel"><h2>设备盘点</h2>
       <label><input type="checkbox" name="ok" ${fields.ok?'checked':''}> 已全部充电，核对无差异</label>
       <div class="closing-grid">${closingDevices.map(k=>input(k,k+' 待跟进','',true)).join('')}</div>
@@ -1294,12 +1304,23 @@ function updateClosing(form) {
   }
   const old=closingDrafts.get(closingDay);
   closingDrafts.set(closingDay,{fields,base:old?.base ?? JSON.stringify([closingRecord(),today.map(r=>r.record)])});
-  form.querySelector('[readonly]').value=closingText(fields,today,tomorrow);
+  form.querySelector('textarea[readonly]').value=closingText(fields,today,tomorrow);
   form.querySelector('[role=status]').textContent='复制时自动保存更改';
 }
 page.addEventListener('input',e=>{
   if(e.target.form?.id==='closing-form') {
     if(e.target.matches('.lead-picker')) return;
+    if(e.target.name.startsWith('skip-')){
+      const input=e.target.form.elements.namedItem('actual-'+e.target.name.slice(5));
+      input.readOnly=e.target.checked;
+      if(e.target.checked){
+        input.dataset.previous=input.value;
+        input.value='0';
+      }else{
+        input.value=input.dataset.previous ?? '';
+        input.required=true;
+      }
+    }
     if(e.target.name==='issue' && e.target.value.trim()) e.target.form.elements.ok.checked=false;
     if(e.target.name==='ok' && e.target.checked && e.target.form.elements.issue.value.trim()){
       e.target.checked=false;toast('请先核对已填写的盘点情况。');
@@ -1363,9 +1384,9 @@ page.addEventListener('submit',async e=>{
   let records=workspace.attendance;
   const text=closingText(fields,today,tomorrow);
   for(const r of today){
-    const count=attendanceCount(fields['actual-'+r.key]);
+    const count=fields['skip-'+r.key]?0:attendanceCount(fields['actual-'+r.key]);
     delete fields['actual-'+r.key];
-    if(fields['skip-'+r.key] || count===null || count===r.record?.count) continue;
+    if(count===null || count===r.record?.count) continue;
     records=replaceRecord(records,r.record,r.record?{...r.record,count}:
       {id:id(),sessionId:r.sessionId,day,store:'R705',title:r.title,start:r.start,count,note:'',source:'manual'});
   }
@@ -1393,7 +1414,7 @@ page.addEventListener('submit',async e=>{
   if(current && day===closingDay && (!saved || !closingDrafts.has(day))){
     current.querySelector('[role=status]').textContent=result+(copied?'':'，请手动复制预览');
     if(!copied){
-      const preview=current.querySelector('[readonly]');
+      const preview=current.querySelector('textarea[readonly]');
       preview.value=text;
       preview.focus();
       preview.select();
@@ -1858,6 +1879,9 @@ page.addEventListener('paste', event => {
     error.textContent = '粘贴的人数超过剩余课程行数，请检查起始位置。';
     return;
   }
+  if(values.some((v,i)=>fields[start+i].disabled && v.trim() && attendanceCount(v)!==0)){
+    error.textContent='已取消的课程只能填 0 或留空。此次粘贴未生效。';return;
+  }
   if (values.some(value => value.trim() && attendanceCount(value) === null)) {
     error.textContent = '请只粘贴一行或一列非负整数。此次粘贴未生效。';
     return;
@@ -1865,6 +1889,7 @@ page.addEventListener('paste', event => {
   values.forEach((value, i) => {
     if (!value.trim()) return;
     const field = fields[start+i];
+    if(field.disabled) return;
     field.value = value.trim();
     draftCount(field);
   });
