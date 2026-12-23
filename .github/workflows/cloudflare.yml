@@ -1,0 +1,87 @@
+name: Deploy Qibao to Cloudflare
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '!docs/data/**'
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare.yml'
+
+permissions:
+  contents: read
+concurrency:
+  group: qibao-worker-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WRANGLER_SEND_METRICS: 'false'
+      WRANGLER_HIDE_BANNER: 'true'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test attendance, closing and archive
+        run: |
+          node --check docs/app.js
+          node --test tests/*.mjs
+      - name: Prepare existing Worker and D1 binding
+        env:
+          D1_ID: ${{ secrets.CLOUDFLARE_D1_DATABASE_ID }}
+        run: |
+          node <<'JS'
+          const fs = require('node:fs');
+          const config = JSON.parse(fs.readFileSync('cloudflare/wrangler.example.jsonc','utf8'));
+          const id = process.env.D1_ID;
+          if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id))
+            throw Error('Set CLOUDFLARE_D1_DATABASE_ID in GitHub Actions secrets');
+          if (config.name !== 'taa-shanghai-workspace' || config.d1_databases[0].binding !== 'DB' ||
+              config.assets.directory !== '../docs' || config.routes.length !== 1 ||
+              config.routes[0].pattern !== 'taa.lucianlei.uk') throw Error('Unexpected production target');
+          config.d1_databases[0].database_id = id;
+          fs.writeFileSync('cloudflare/wrangler.jsonc', JSON.stringify(config));
+          const file = 'docs/index.html';
+          const html = fs.readFileSync(file,'utf8');
+          if (!html.includes('</head>')) throw Error('Missing HTML head');
+          fs.writeFileSync(file,html.replace('</head>', '<meta name="taa-release" content="'+process.env.GITHUB_SHA+'"></head>'));
+          JS
+      - name: Bundle and validate
+        working-directory: cloudflare
+        run: npx --yes wrangler@4.173.1 deploy --dry-run --keep-vars
+      - name: Publish without running database migrations
+        working-directory: cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Missing CLOUDFLARE_API_TOKEN}"
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing CLOUDFLARE_ACCOUNT_ID}"
+          npx --yes wrangler@4.173.1 deploy --keep-vars --message "GitHub $GITHUB_SHA"
+      - name: Verify published night page and scripts
+        run: |
+          set -euo pipefail
+          for n in {1..12}; do
+            base="https://taa.lucianlei.uk/night"
+            if curl -fsS --max-time 10 "$base/?release=$GITHUB_SHA" -o "$RUNNER_TEMP/night.html" &&
+              grep -Fq "name=\"taa-release\" content=\"$GITHUB_SHA\"" "$RUNNER_TEMP/night.html" &&
+              grep -Fq 'name="taa-night"' "$RUNNER_TEMP/night.html" &&
+              curl -fsS --max-time 10 "$base/app.js?release=$GITHUB_SHA" -o "$RUNNER_TEMP/app.js" &&
+              cmp -s docs/app.js "$RUNNER_TEMP/app.js" &&
+              curl -fsS --max-time 10 "$base/attendance-data.js?release=$GITHUB_SHA" -o "$RUNNER_TEMP/data.js" &&
+              cmp -s docs/attendance-data.js "$RUNNER_TEMP/data.js"; then
+              echo "Verified $GITHUB_SHA on taa.lucianlei.uk" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Production did not match $GITHUB_SHA. Check Workers deployments before retrying."
+          exit 1
