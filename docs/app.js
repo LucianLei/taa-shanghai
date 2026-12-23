@@ -2,7 +2,7 @@ import { origins, readArchive, newest, archiveQuery, coverageRanges } from './ar
 import { attendanceReport, bestDays, slots, weekdays, weekdayOf, courseTitleKey } from './attendance-stats.js';
 import { validIdeaDiscussion } from './idea-discussion.js';
 import { createCloudWorkspace, mergeWorkspaces, WorkspaceConflict } from './cloud-workspace.js?v=night';
-import { attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance, manualTime, suggestTitles } from './attendance-data.js?v=course-picker';
+import { hasCancelledAttendance, attendanceCount, attendanceIdentity, makeAttendanceTemplate, matchAttendance, parseAttendance, manualTime, suggestTitles } from './attendance-data.js?v=cancel24';
 import { exportPlan } from './xlsx.js';
 import { drawPoster, posterBlob } from './schedule-poster.js';
 import { packZip } from './zip.js';
@@ -109,6 +109,10 @@ function toast(message) {
 
 function change(next, message, restore = false) {
   if (cloud) return saveCloud(next,message,restore);
+  if(hasCancelledAttendance(next.attendance,next.closings)){
+    toast('课程已取消，请先在晚班报告中撤回取消。');
+    return false;
+  }
   try {
     localStorage.setItem(storageKey, JSON.stringify(next));
     workspace = next;
@@ -222,6 +226,7 @@ function validateBackup(data) {
   if (!Array.isArray(closings) || !closings.every(row => row && dateValid(row.id) && text(row.text,20000) &&
     row.fields && typeof row.fields === 'object' && !Array.isArray(row.fields) &&
     Object.values(row.fields).every(v => text(v,2000))) || !unique(closings)) throw Error('晚班报告格式有误。');
+  if(hasCancelledAttendance(records,closings)) throw Error('课程已取消，请先在晚班报告中撤回取消。');
   return {closings,ideas:data.ideas,nodes:data.nodes,plan:data.plan,attendance:records,ideaLikes:data.ideaLikes ?? [],ideaComments:data.ideaComments ?? []};
 }
 
@@ -575,12 +580,13 @@ function linkedRecord(records, row) {
       attendanceIdentity({...record, sessionId:null}) === historical);
 }
 
-function dailyAttendanceRows({day,store} = attendance) {
+function dailyAttendanceRows({day,store} = attendance, includeCancelled = false) {
+  const fields = !includeCancelled && store==='R705' && workspace.closings.find(r=>r.id===day)?.fields;
   const saved = workspace.attendance.filter(row => row.day === day && row.store === store);
   const shown = new Set();
   const rows = attendanceCourses(day,store,true).flatMap(course => {
     const record = linkedRecord(saved.filter(row => !shown.has(row.id)), {...course, sessionId:course.id});
-    if (course.removed && !record) return [];
+    if (fields?.['cancel-session-'+course.id] || (course.removed && !record)) return [];
     if (record) shown.add(record.id);
     return [{...course, sessionId:course.id, key:'session-'+course.id, record}];
   });
@@ -648,7 +654,7 @@ function reportCharts(stats,from) {
         <div class="aa-week">${dayBars}</div></section>
       <section><h3>按开课时段 · ${name}</h3><div class="aa-times">${timeBars}</div></section>
     </div>
-    <p class="aa-note">仅统计已保存的场次。已取消课程不计入开课数和场均，— 表示没有符合条件的记录。时段按开课时间划分，包含起点、不含终点。</p>`;
+    <p class="aa-note">仅统计已保存的场次。0 表示无人到课，— 表示没有符合条件的记录。时段按开课时间划分，包含起点、不含终点。</p>`;
 }
 
 function reportRanking(ranking) {
@@ -683,17 +689,10 @@ function reportRanking(ranking) {
       <tbody>${rows}</tbody></table></div>`;
 }
 
-function isCancelled(row) {
-  if(row.count===0) return true;
-  if(row.store!=='R705') return false;
-  const fields=workspace.closings.find(r=>r.id===row.day)?.fields;
-  return Boolean(fields?.['skip-session-'+row.sessionId] || fields?.['skip-record-'+row.id]);
-}
-
 function attendanceSummary() {
   const {store} = attendance;
   const {from,to} = reportRange();
-  const stats = attendanceReport(workspace.attendance.filter(r=>!isCancelled(r)),{...report,from,to,store});
+  const stats = attendanceReport(workspace.attendance,{...report,from,to,store});
   const {summary,ranking,titles} = stats;
   const courses = [...titles].sort((a,b) => a[1].localeCompare(b[1],'zh'));
   if (report.course && !titles.has(report.course)) courses.push([report.course,'此课程暂无记录']);
@@ -708,7 +707,7 @@ function attendanceSummary() {
     ['场均人数',summary.average?.toFixed(1),'人','中位数 '+(stats.median ?? '—')+' 人'],
     ['到课人次',fmt(summary.total),'人次',ranking.length+' 门课程'],
     ['已登记场次',fmt(summary.sessions),'场',stats.dates+' 天有记录'],
-    ['已取消',attendanceReport(workspace.attendance.filter(isCancelled),{...report,from,to,store}).summary.sessions,'场','不计入开课数和场均']
+    ['零人场次',stats.zero,'场','占已登记场次 '+(100*stats.zero/(summary.sessions||1)).toFixed(1)+'%']
   ];
   return `<section class="panel aa-report" id="aa-report" tabindex="-1">
     <div class="panel-head"><h2>到课人数汇总 <span>${storeLabel(store)}</span></h2>
@@ -753,17 +752,15 @@ function attendancePage() {
     </div>
     ${button('补录课程','attendance-manual','secondary small')}</div></div>
     ${rows.length ? `<form id="attendance-entry" class="attendance-entry" data-scope="${attendanceScope()}">
-    <p class="entry-tip">按回车填下一行，也可粘贴一行或一列人数。留空保留原记录，填 0 表示已取消。</p>
+    <p class="entry-tip">按回车填下一行，也可粘贴一行或一列人数。留空保留原记录，没人到课请填 0。</p>
     <table class="table attendance-table">
       <thead><tr><th scope="col">开始</th><th scope="col">课程</th><th scope="col">到课人数</th></tr></thead>
       <tbody>${rows.map(row => {
         const record = row.record;
-        const cancelled = record && isCancelled(record);
-        const locked = cancelled && record.store==='R705' && workspace.closings.find(r=>r.id===record.day)?.fields?.['skip-'+row.key];
-        const label = cancelled ? '已取消' : !record ? '待填写' : record.source === 'import' ? record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : record.sessionId ? '已登记' : '手动补录';
+        const label = !record ? '待填写' : record.source === 'import' ? record.sessionId ? '历史导入 · 已匹配' : '历史导入 · 补录' : record.sessionId ? '已登记' : '手动补录';
         return `<tr><td>${row.start || '—'}</td><td>${html(row.title)}
           ${record?.note ? `<small class="record-note">${html(record.note)}</small>` : ''}</td>
-          <td><input class="entry-count" ${locked?'disabled':''} inputmode="numeric" enterkeyhint="next" autocomplete="off"
+          <td><input class="entry-count" inputmode="numeric" enterkeyhint="next" autocomplete="off"
             aria-label="${html([row.start,row.title,'到课人数'].join(' '))}" data-key="${html(row.key)}"
             data-saved="${record?.count ?? ''}" value="${html(drafts?.get(row.key)?.value ?? record?.count ?? '')}" placeholder="—">
             <small data-label="${label}">${label}</small></td></tr>`;
@@ -1166,7 +1163,7 @@ function teacherOptions(value=''){
 }
 const closingRecord = () => workspace.closings.find(r=>r.id===closingDay);
 function closingRows() {
-  const rows = day => dailyAttendanceRows({day,store:'R705'});
+  const rows = day => dailyAttendanceRows({day,store:'R705'},true);
   return {today:rows(closingDay),tomorrow:rows(addDays(closingDay,1))};
 }
 function supportWindow(row,fields) {
@@ -1215,9 +1212,7 @@ function reportNumber(n){
   return (n<20?'':digits[Math.floor(n/10)])+'十'+(n%10?digits[n%10]:'');
 }
 function closingText(fields,today,tomorrow) {
-  const actual=r=>fields['actual-'+r.key] ?? r.record?.count;
-  const cancelled=today.filter(r=>fields['skip-'+r.key] || attendanceCount(actual(r) ?? '')===0).length;
-  const held=today.filter(r=>!fields['skip-'+r.key] && attendanceCount(actual(r))>0);
+  const held=today.filter(r=>!fields['cancel-'+r.key] && !fields['skip-'+r.key]);
   const now=new Date().toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'});
   const date=new Date(closingDay+'T00:00:00Z');
   const lines=['🌈 Today at Apple · 七宝',
@@ -1226,12 +1221,10 @@ function closingText(fields,today,tomorrow) {
   const values=held.map(r=>fields['actual-'+r.key] ?? r.record?.count).filter(v=>v!=='' && v!=null);
   const total=values.reduce((sum,n)=>sum+Number(n),0);
   const count=today.length || archived(closingDay,'R705') ? held.length+' 场':'暂无课表';
-  const pending=today.length-cancelled-held.length;
   const goal=8;
   const average=values.length?(total/values.length).toFixed(1):'—';
-  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length || cancelled?total:'—')+' 人','📚 今日开课数量　'+count);
-  if(cancelled) lines.push('已取消　'+cancelled+' 场');
-  if(pending) lines.push(`（还有 ${pending} 场待填写）`);
+  lines.push('🎯 场均参与人数　'+average+' 人','👥 实际参与人数　'+(values.length?total:'—')+' 人','📚 今日开课数量　'+count);
+  if(values.length<held.length) lines.push(`（已填 ${values.length}/${held.length} 场，仅统计已填场次）`);
   if(values.length){
     const ratio=total/(values.length*goal);
     const filled=Math.min(10,Math.round(ratio*10));
@@ -1258,21 +1251,20 @@ function closingPage() {
   if(nightDate && !/^[0-9a-f]{64}$/.test(nightKey)) return empty('请使用完整的晚班专属链接。');
   const {today,tomorrow} = closingRows();
   const saved = closingRecord();
-  const fields = {...(closingDrafts.get(closingDay)?.fields || saved?.fields || {})};
-  for(const r of today){
-    const key='actual-'+r.key;
-    if(attendanceCount(fields[key] ?? r.record?.count ?? '')===0) fields['skip-'+r.key]='on';
-    if(fields['skip-'+r.key]) fields[key]='0';
-  }
+  const fields = closingDrafts.get(closingDay)?.fields || saved?.fields || {};
   const input = (key,label,value='',number=false,attrs='') => `<label class="field">${label}<input name="${html(key)}" value="${html(fields[key] ?? value)}" ${number?'type="number" min="0" max="1000000" step="1" inputmode="numeric"':'maxlength="80"'} ${attrs}></label>`;
   const title = r=>`<span class="course-hour">${r.start || '时间待定'}${r.end?'–'+r.end:''}</span><strong>${html(r.title)}</strong>`;
   const missing = day=>archived(day,'R705')?'暂无课程':'暂无归档，请检查课表加载情况';
   return heading('晚班报告','Apple 七宝 · 北京时间',`<input class="date-control" aria-label="报告日期" type="date" id="closing-date" ${nightDate?"disabled":""} value="${closingDay}">`) +
     `<form id="closing-form"><div><section class="panel"><h2>今日课程 · ${shortDate(closingDay)}</h2>
-    <p class="status-text">因系统原因取消的课程请勾选「已取消」，自动记为 0 人，不计入开课数和场均。填写 0 也表示已取消。未填写的课程不计入开课数和场均。</p>
-    ${today.map(r=>`<article>${title(r)}<div class="closing-grid">
-      ${input('actual-'+r.key,'实际参与人数',r.record?.count ?? '',true,fields['skip-'+r.key]?'readonly':r.record?'required':'')}
-      <label><input type="checkbox" name="skip-${html(r.key)}" ${fields['skip-'+r.key]?'checked':''}> 已取消</label></div></article>`).join('') || missing(closingDay)}</section>
+    <p class="status-text">0 人计入场均，空白不计入。点「已取消」可排除该场，再点可撤回。复制报告时将删除该场到课记录。</p>
+    ${today.map(r=>{
+      const cancelled=fields['cancel-'+r.key];
+      const legacy=fields['skip-'+r.key];
+      return `<article>${title(r)}<div class="closing-grid">
+      ${input('actual-'+r.key,'实际参与人数',r.record?.count ?? '',true,cancelled || legacy?'disabled':r.record?'required':'')}
+      <label class="cancel-course"><input type="checkbox" name="cancel-${html(r.key)}" value="${legacy?'legacy':'on'}" ${cancelled || legacy?'checked':''}> 已取消</label></div></article>`;
+    }).join('') || missing(closingDay)}</section>
     <section class="panel"><h2>设备盘点</h2>
       <label><input type="checkbox" name="ok" ${fields.ok?'checked':''}> 已全部充电，核对无差异</label>
       <div class="closing-grid">${closingDevices.map(k=>input(k,k+' 待跟进','',true)).join('')}</div>
@@ -1301,6 +1293,14 @@ function closingPage() {
 function updateClosing(form) {
   const fields=Object.fromEntries(new FormData(form));
   const {today,tomorrow}=closingRows();
+  // Keep old reports readable without deleting attendance on an unrelated edit.
+  for(const r of today){
+    const key='cancel-'+r.key;
+    if(fields[key]==='legacy'){
+      fields['skip-'+r.key]='on';
+      delete fields[key];
+    }
+  }
   for (const article of form.querySelectorAll('[data-shift]')) {
     const row=tomorrow[article.dataset.shift];
     if (!row?.minutes) continue;
@@ -1312,28 +1312,16 @@ function updateClosing(form) {
   }
   const old=closingDrafts.get(closingDay);
   closingDrafts.set(closingDay,{fields,base:old?.base ?? JSON.stringify([closingRecord(),today.map(r=>r.record)])});
-  form.querySelector('textarea[readonly]').value=closingText(fields,today,tomorrow);
+  form.querySelector('[readonly]').value=closingText(fields,today,tomorrow);
   form.querySelector('[role=status]').textContent='复制时自动保存更改';
 }
 page.addEventListener('input',e=>{
   if(e.target.form?.id==='closing-form') {
     if(e.target.matches('.lead-picker')) return;
-    if(e.target.name.startsWith('actual-') && attendanceCount(e.target.value)===0){
-      const box=e.target.form.elements.namedItem('skip-'+e.target.name.slice(7));
-      box.checked=true;
-      e.target.readOnly=true;
-      e.target.dataset.previous='';
-    }
-    if(e.target.name.startsWith('skip-')){
-      const input=e.target.form.elements.namedItem('actual-'+e.target.name.slice(5));
-      input.readOnly=e.target.checked;
-      if(e.target.checked){
-        input.dataset.previous=input.value;
-        input.value='0';
-      }else{
-        input.value=input.dataset.previous ?? '';
-        input.required=true;
-      }
+    if(e.target.name.startsWith('cancel-')){
+      e.target.value='on';
+      const input=e.target.form.elements.namedItem('actual-'+e.target.name.slice(7));
+      input.disabled=e.target.checked;
     }
     if(e.target.name==='issue' && e.target.value.trim()) e.target.form.elements.ok.checked=false;
     if(e.target.name==='ok' && e.target.checked && e.target.form.elements.issue.value.trim()){
@@ -1398,10 +1386,16 @@ page.addEventListener('submit',async e=>{
   let records=workspace.attendance;
   const text=closingText(fields,today,tomorrow);
   for(const r of today){
-    const count=fields['skip-'+r.key]?0:attendanceCount(fields['actual-'+r.key]);
-    if(count===0) fields['skip-'+r.key]='on';
+    const count=attendanceCount(fields['actual-'+r.key]);
     delete fields['actual-'+r.key];
-    if(count===null || count===r.record?.count) continue;
+    if(fields['cancel-'+r.key]){
+      if(r.record){
+        fields['cancel-'+r.key]='record:'+r.record.id;
+        records=records.filter(row=>row.id!==r.record.id);
+      }
+      continue;
+    }
+    if(fields['skip-'+r.key] || count===null || count===r.record?.count) continue;
     records=replaceRecord(records,r.record,r.record?{...r.record,count}:
       {id:id(),sessionId:r.sessionId,day,store:'R705',title:r.title,start:r.start,count,note:'',source:'manual'});
   }
@@ -1429,7 +1423,7 @@ page.addEventListener('submit',async e=>{
   if(current && day===closingDay && (!saved || !closingDrafts.has(day))){
     current.querySelector('[role=status]').textContent=result+(copied?'':'，请手动复制预览');
     if(!copied){
-      const preview=current.querySelector('textarea[readonly]');
+      const preview=current.querySelector('[readonly]');
       preview.value=text;
       preview.focus();
       preview.select();
@@ -1894,9 +1888,6 @@ page.addEventListener('paste', event => {
     error.textContent = '粘贴的人数超过剩余课程行数，请检查起始位置。';
     return;
   }
-  if(values.some((v,i)=>fields[start+i].disabled && v.trim() && attendanceCount(v)!==0)){
-    error.textContent='已取消的课程只能填 0 或留空。此次粘贴未生效。';return;
-  }
   if (values.some(value => value.trim() && attendanceCount(value) === null)) {
     error.textContent = '请只粘贴一行或一列非负整数。此次粘贴未生效。';
     return;
@@ -1904,7 +1895,6 @@ page.addEventListener('paste', event => {
   values.forEach((value, i) => {
     if (!value.trim()) return;
     const field = fields[start+i];
-    if(field.disabled) return;
     field.value = value.trim();
     draftCount(field);
   });

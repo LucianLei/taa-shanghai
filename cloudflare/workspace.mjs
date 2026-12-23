@@ -1,3 +1,4 @@
+import { hasCancelledAttendance } from '../docs/attendance-data.js';
 import { validIdeaDiscussion } from '../docs/idea-discussion.js';
 
 const names = ['ideas','nodes','plan','attendance','ideaLikes','ideaComments','closings'];
@@ -44,6 +45,7 @@ function validRecords(data) {
   if (!data.ideas.every(row => title(row.title) && string(row.body,4000) && string(row.updated,40)) || !validIdeaDiscussion(data)) return false;
   if (!data.plan.every(row => day(row.day) && time(row.start) && time(row.end) && row.end > row.start &&
     title(row.title) && string(row.source ?? '',300) && string(row.note ?? '',1500))) return false;
+  if (hasCancelledAttendance(data.attendance,data.closings)) return false;
   const attendanceIds = new Set();
   return data.attendance.every(row => {
     if (!title(row.title) || !/^R\d+$/.test(row.store) || !day(row.day) || (row.start !== '' && !time(row.start)) ||
@@ -159,6 +161,19 @@ export async function sharedClosing(request,env,today,getSessions) {
       count:row.count,sessionId:row.sessionId,source:'manual',note:''});
   }
   const {fields,text}=next.closings[0];
+  // Omission alone never deletes a record. Require an explicit cancellation
+  // naming the saved row, scoped to the same store and Shanghai date.
+  const retained=new Set(next.attendance.map(row=>row.id));
+  const removed=new Set();
+  for(const [key,value] of Object.entries(fields)){
+    if(!/^cancel-(session|record)-/.test(key) || !value.startsWith('record:')) continue;
+    const row=known.get(value.slice(7));
+    if(!row) continue;
+    if(retained.has(row.id)) return denied();
+    if(key!=='cancel-record-'+row.id && row.sessionId && key!=='cancel-session-'+row.sessionId) return denied();
+    removed.add(row.id);
+  }
+  data.attendance=data.attendance.filter(row=>!visible(row) || !removed.has(row.id));
   data.closings=[{id:today,fields,text},...(data.closings??[]).filter(r=>r.id!==today)];
   data.ideaLikes??=[];data.ideaComments??=[];
   if(!validRecords(data)) return denied();

@@ -76,7 +76,7 @@ export function parseAttendance(text, stores, defaultStore) {
       note.length > 1500 ? '备注超过 1500 字' : '';
     return [{line:index+2,store,day,start,title,count,note,problem}];
   });
-  if (!output.length) throw Error('还没有填写人数。填写 0 表示课程已取消。');
+  if (!output.length) throw Error('还没有填写人数。填写 0 可记录无人到课。');
   return output;
 }
 
@@ -129,4 +129,11 @@ export function suggestTitles(titles,query) {
     unique.set(key,{title,rank});
   }
   return [...unique.values()].sort((a,b) => a.rank-b.rank || a.title.localeCompare(b.title,'zh')).map(item => item.title);
+}
+
+// A concurrent save or later import must not recreate a cancelled session.
+export function hasCancelledAttendance(records,closings) {
+  const days=new Map(closings.map(row=>[row.id,row.fields]));
+  return records.some(row=>row.store==='R705' && row.sessionId &&
+    days.get(row.day)?.['cancel-session-'+row.sessionId]);
 }

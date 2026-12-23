@@ -544,3 +544,8 @@ main:has(#closing-form) .heading h1{
 .archive-status .status-text{flex:1 1 360px}
 .archive-warning{margin-top:10px;padding:9px 12px;border-radius:9px;background:#fff4da;color:#754400;font-size:14px;line-height:1.55}
 @media(prefers-color-scheme:dark){.archive-warning{background:#3c301e;color:#ffd28c}}
+
+#closing-form label.cancel-course{display:flex;align-items:center;gap:6px;min-height:44px;padding:0 12px;cursor:pointer;border:1px solid #acbfe0;border-radius:11px;background:white}
+#closing-form .cancel-course:has(:checked){background:#ffedf0;color:#a1193b;border-color:#d96580}
+#closing-form .cancel-course input{accent-color:#a1193b}
+#closing-form input[name^="actual-"]:disabled{background:#eff2f8;color:transparent}
